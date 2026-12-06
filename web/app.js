@@ -4396,6 +4396,21 @@
       runSearch({ resetOffset: true });
     });
   }
+  const agentCtaDropdown = $("agent-cta-dropdown");
+  const agentCtaTrigger = $("agent-cta-trigger");
+  if (agentCtaTrigger && agentCtaDropdown) {
+    agentCtaTrigger.addEventListener("click", e => {
+      e.stopPropagation();
+      const open = agentCtaDropdown.classList.toggle("is-open");
+      agentCtaTrigger.setAttribute("aria-expanded", String(open));
+    });
+    document.addEventListener("click", e => {
+      if (!agentCtaDropdown.contains(e.target)) {
+        agentCtaDropdown.classList.remove("is-open");
+        agentCtaTrigger.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
   if (dom.copySkillBtn) {
     dom.copySkillBtn.addEventListener("click", async () => {
       const prompt = "Read https://math.treedb.dev/SKILL.md and use the Frontier Math TreeDB object-store index (3.77M+ Lean 4 theorems, 24k+ formalized papers, authors & corrections) for mathematical research.";

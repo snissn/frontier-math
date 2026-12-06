@@ -3627,3 +3627,155 @@ html, body {
 .bp-leg-swatch--lemma { border-radius: 999px; border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
 .bp-leg-swatch--thm { border-radius: 999px; border-color: var(--accent); border-width: 2px; }
 .bp-leg-swatch--focus { border-radius: 999px; background: var(--accent); border-color: var(--accent); }
+
+/* ==========================================================================
+   Canonical TreeDB Tactile Design System Restoration
+   (Crisp 2px ink borders, rounded corners, hard offset drop shadows,
+    cohesive green + ivory palette — matches treedb.dev & Owner Dashboard)
+   ========================================================================== */
+
+.agent-hero-band {
+  margin-top: 14px;
+  margin-bottom: 4px;
+}
+
+.agent-hero-card {
+  width: 100%;
+  border-left: 2px solid var(--border-ink) !important;
+  margin-bottom: 0;
+  overflow: visible !important;
+}
+
+/* Single Tactile CTA Button + Hover/Click Popover Menu */
+.agent-cta-dropdown {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.agent-cta-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 230px;
+  background: var(--surface);
+  border: 2px solid var(--border-ink);
+  border-radius: 10px;
+  box-shadow: 0 4px 0 var(--shadow-ink);
+  padding: 6px;
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 60;
+}
+
+.agent-cta-dropdown:hover .agent-cta-menu,
+.agent-cta-dropdown:focus-within .agent-cta-menu,
+.agent-cta-dropdown.is-open .agent-cta-menu {
+  display: flex;
+}
+
+/* Invisible hover bridge so moving mouse from button to menu never closes it */
+.agent-cta-dropdown::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 10px;
+}
+
+.agent-cta-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 0.86rem;
+  font-weight: 600;
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-cta-item:hover {
+  background: var(--bg-secondary);
+}
+
+/* Tactile Cards & Panels (2px ink border + 12px radius + 0 3px 0 drop shadow) */
+.tactile-card,
+.facet-card,
+.result-card,
+.atlas-area-card,
+.area-dossier,
+.empty-state,
+.opfs-modal {
+  border: 2px solid var(--border-ink) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 3px 0 var(--shadow-ink) !important;
+}
+
+/* Tactile Buttons (2px ink border + 8px radius + 0 2px 0 drop shadow) */
+.tactile-btn,
+.theme-toggle,
+.opfs-trigger-btn {
+  border: 2px solid var(--border-ink) !important;
+  border-radius: 8px !important;
+  box-shadow: 0 2px 0 var(--shadow-ink) !important;
+}
+
+.tactile-btn:active:not(:disabled),
+.theme-toggle:active {
+  box-shadow: 0 1px 0 var(--shadow-ink) !important;
+}
+
+/* Tactile Pills, Tabs, Chips & Badges */
+.status-pill {
+  border: 2px solid var(--border-ink) !important;
+  border-radius: 999px !important;
+  box-shadow: 0 2px 0 var(--shadow-ink) !important;
+}
+
+.dir-tab,
+.room-tab,
+.chip-btn,
+.facet-chip,
+.stat-pill {
+  border: 1.5px solid var(--border-ink) !important;
+  border-radius: 999px !important;
+  box-shadow: 0 2px 0 var(--shadow-ink) !important;
+}
+
+.stat-pill,
+.chip-btn {
+  border-radius: 8px !important;
+}
+
+/* Tactile Inputs & Selects */
+.search-input-wrap,
+.search-scope-select,
+.tactile-select,
+.dir-filter-input {
+  border: 1.5px solid var(--border-ink) !important;
+  border-radius: 8px !important;
+  box-shadow: 0 2px 0 var(--shadow-ink) !important;
+}
+
+@media (max-width: 720px) {
+  .agent-cta-dropdown {
+    width: 100%;
+  }
+  .agent-cta-dropdown > .tactile-btn {
+    width: 100%;
+  }
+  .agent-cta-menu {
+    left: 0;
+    right: 0;
+    width: 100%;
+  }
+}
