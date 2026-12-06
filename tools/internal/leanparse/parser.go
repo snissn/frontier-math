@@ -9,29 +9,31 @@ import (
 )
 
 const (
-	MaxSigBytes = 220
-	MaxDocBytes = 200
+	MaxSigBytes        = 220
+	MaxDocBytes        = 200
+	MaxBodyRefsPerDecl = 96
 )
 
 // Decl represents a single parsed public Lean 4 declaration.
 type Decl struct {
-	Name    string `json:"name"`
-	Short   string `json:"short"`
-	Kind    string `json:"kind"`
-	Area    string `json:"area"`
-	Subarea string `json:"subarea"`
-	Module  string `json:"module"`
-	File    string `json:"file"`
-	Line    int    `json:"line"`
-	Sig     string `json:"sig,omitempty"`
-	Doc     string `json:"doc,omitempty"`
-	Mega           bool   `json:"mega,omitempty"`
-	HasCorrection  bool   `json:"has_correction,omitempty"`
-	CorrectionNote string `json:"correction_note,omitempty"`
-	Lab            string `json:"lab,omitempty"`
-	Repo    string `json:"repo,omitempty"`
-	URL     string `json:"url,omitempty"`
-	Refs    []Ref  `json:"refs,omitempty"`
+	Name           string   `json:"name"`
+	Short          string   `json:"short"`
+	Kind           string   `json:"kind"`
+	Area           string   `json:"area"`
+	Subarea        string   `json:"subarea"`
+	Module         string   `json:"module"`
+	File           string   `json:"file"`
+	Line           int      `json:"line"`
+	Sig            string   `json:"sig,omitempty"`
+	Doc            string   `json:"doc,omitempty"`
+	Mega           bool     `json:"mega,omitempty"`
+	HasCorrection  bool     `json:"has_correction,omitempty"`
+	CorrectionNote string   `json:"correction_note,omitempty"`
+	Lab            string   `json:"lab,omitempty"`
+	Repo           string   `json:"repo,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	Refs           []Ref    `json:"refs,omitempty"`
+	BodyRefs       []string `json:"-"`
 }
 
 // IsCarrierKind reports whether kind is a carrier/type/definition kind.
@@ -341,7 +343,222 @@ func ParseSource(src, relPath string, tax *Taxonomy, ann *AnnotationIndex) []Dec
 		pendingAttr = nil
 	}
 
+	populateBodyRefs(lines, decls)
 	return decls
+}
+
+var leanBodyStopwords = map[string]bool{
+	// Lean 4 declaration & structure keywords
+	"theorem": true, "lemma": true, "def": true, "abbrev": true,
+	"structure": true, "class": true, "inductive": true, "axiom": true,
+	"megatheorem": true, "private": true, "protected": true, "noncomputable": true,
+	"unsafe": true, "partial": true, "scoped": true, "local": true,
+	"public": true, "meta": true, "namespace": true, "section": true,
+	"end": true, "open": true, "variable": true, "variables": true,
+	"universe": true, "universes": true, "import": true, "instance": true,
+	"example": true, "deriving": true, "extends": true, "where": true,
+	"with": true, "match": true, "fun": true, "let": true, "have": true,
+	"show": true, "from": true, "calc": true, "suffices": true,
+	"forall": true, "exists": true, "then": true, "else": true,
+	"return": true, "mut": true, "for": true, "while": true,
+	"unless": true, "try": true, "catch": true, "finally": true,
+	"sorry": true, "admit": true, "rfl": true, "trivial": true,
+	// Core types & logic
+	"True": true, "False": true, "Type": true, "Prop": true, "Sort": true,
+	"Nat": true, "Int": true, "Real": true, "Bool": true, "String": true,
+	"List": true, "Set": true, "Finset": true, "Option": true, "Unit": true,
+	"And": true, "Not": true, "Iff": true, "Decidable": true,
+	// Standard Lean 4 / Mathlib tactics
+	"simp": true, "simp_all": true, "simpa": true, "dsimp": true,
+	"exact": true, "apply": true, "intro": true, "intros": true,
+	"rcases": true, "obtain": true, "refine": true, "constructor": true,
+	"cases": true, "induction": true, "use": true, "ext": true,
+	"ring": true, "ring_nf": true, "linarith": true, "nlinarith": true,
+	"omega": true, "norm_num": true, "positivity": true, "aesop": true,
+	"tauto": true, "decide": true, "congr": true, "funext": true,
+	"push_neg": true, "by_contra": true, "by_cases": true,
+	"contradiction": true, "assumption": true, "clear": true,
+	"rename_i": true, "specialize": true, "generalize": true,
+	"change": true, "gcongr": true, "field_simp": true, "abel": true,
+	"group": true, "module": true, "continuity": true, "measurability": true,
+	"fun_prop": true, "filter_upwards": true, "left": true, "right": true,
+	"swap": true, "rotate_left": true, "all_goals": true, "any_goals": true,
+	"repeat": true, "first": true, "done": true, "subst": true,
+	"injection": true, "revert": true, "set": true, "classical": true,
+}
+
+func populateBodyRefs(lines []string, decls []Decl) {
+	if len(decls) == 0 {
+		return
+	}
+	for i := range decls {
+		startLine := decls[i].Line - 1
+		if startLine < 0 || startLine >= len(lines) {
+			continue
+		}
+		endLine := len(lines)
+		if i+1 < len(decls) {
+			nextStart := decls[i+1].Line - 1
+			if nextStart < endLine {
+				endLine = nextStart
+			}
+		}
+		if endLine <= startLine {
+			continue
+		}
+		decls[i].BodyRefs = extractBodyRefs(lines[startLine:endLine], decls[i].Name, decls[i].Short)
+	}
+}
+
+func isBodyBoundary(trimmed string) bool {
+	w, rem := splitFirstWord(trimmed)
+	if w == "private" || w == "instance" || w == "example" || w == "end" {
+		return true
+	}
+	if modifiers[w] {
+		for modifiers[w] {
+			if w == "private" {
+				return true
+			}
+			w, rem = splitFirstWord(rem)
+		}
+		if w == "private" || w == "instance" || w == "example" {
+			return true
+		}
+	}
+	return false
+}
+
+func isIdentStart(r rune) bool {
+	return unicode.IsLetter(r) || r == '_'
+}
+
+func isIdentPart(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '\''
+}
+
+func extractBodyRefs(span []string, selfFull, selfShort string) []string {
+	var refs []string
+	seen := make(map[string]struct{}, 32)
+	addTok := func(tok string) bool {
+		if len(refs) >= MaxBodyRefsPerDecl {
+			return false
+		}
+		if len(tok) < 3 || tok == selfFull || tok == selfShort || leanBodyStopwords[tok] {
+			return true
+		}
+		if _, ok := seen[tok]; ok {
+			return true
+		}
+		seen[tok] = struct{}{}
+		refs = append(refs, tok)
+		return len(refs) < MaxBodyRefsPerDecl
+	}
+
+	blockDepth := 0
+	inStr := false
+	escaped := false
+
+	for li, rawLine := range span {
+		line := strings.TrimRight(rawLine, "\r")
+		if li > 0 && blockDepth == 0 && !inStr && leadingSpaces(line) == 0 {
+			trimmed := strings.TrimSpace(line)
+			if trimmed != "" && !strings.HasPrefix(trimmed, "--") && !strings.HasPrefix(trimmed, "/-") {
+				if isBodyBoundary(trimmed) {
+					break
+				}
+			}
+		}
+
+		for j := 0; j < len(line); {
+			if blockDepth > 0 {
+				if j+1 < len(line) && line[j] == '/' && line[j+1] == '-' {
+					blockDepth++
+					j += 2
+					continue
+				}
+				if j+1 < len(line) && line[j] == '-' && line[j+1] == '/' {
+					blockDepth--
+					j += 2
+					continue
+				}
+				j++
+				continue
+			}
+			if inStr {
+				if escaped {
+					escaped = false
+					j++
+					continue
+				}
+				if line[j] == '\\' {
+					escaped = true
+					j++
+					continue
+				}
+				if line[j] == '"' {
+					inStr = false
+					j++
+					continue
+				}
+				j++
+				continue
+			}
+
+			if j+1 < len(line) && line[j] == '/' && line[j+1] == '-' {
+				blockDepth = 1
+				j += 2
+				continue
+			}
+			if j+1 < len(line) && line[j] == '-' && line[j+1] == '-' {
+				break
+			}
+			if line[j] == '"' {
+				inStr = true
+				escaped = false
+				j++
+				continue
+			}
+
+			r, size := utf8.DecodeRuneInString(line[j:])
+			if isIdentStart(r) {
+				start := j
+				j += size
+				for j < len(line) {
+					nr, nsize := utf8.DecodeRuneInString(line[j:])
+					if isIdentPart(nr) {
+						j += nsize
+						continue
+					}
+					if nr == '.' && j+nsize < len(line) {
+						afterDot, _ := utf8.DecodeRuneInString(line[j+nsize:])
+						if isIdentStart(afterDot) {
+							j += nsize
+							continue
+						}
+					}
+					break
+				}
+				tok := line[start:j]
+				if dot := strings.LastIndexByte(tok, '.'); dot >= 0 {
+					if !addTok(tok) {
+						return refs
+					}
+					if !addTok(tok[dot+1:]) {
+						return refs
+					}
+				} else {
+					if !addTok(tok) {
+						return refs
+					}
+				}
+				continue
+			}
+			j += size
+		}
+	}
+
+	return refs
 }
 
 func scanBlockComment(s string, depth int) (endIdx int, newDepth int) {

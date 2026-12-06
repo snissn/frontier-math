@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"syscall/js"
 
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
@@ -95,6 +96,18 @@ func uint64Field(a js.Value, key string) uint64 {
 		}
 	}
 	return 0
+}
+
+func positiveUint32Field(a js.Value, key string) (uint32, bool) {
+	v := a.Get(key)
+	if v.Type() != js.TypeNumber {
+		return 0, false
+	}
+	f := v.Float()
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 1 || f > float64(math.MaxUint32) || math.Trunc(f) != f {
+		return 0, false
+	}
+	return uint32(f), true
 }
 
 type readResult struct {
@@ -327,6 +340,18 @@ func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, err
 		}
 		limit := intField(a, "limit", 60)
 		res, err := eng.PaperDetail(id, limit)
+		if err != nil {
+			return eng, null, err
+		}
+		out, err := jsJSON(res)
+		return eng, out, err
+
+	case "decl":
+		declID, ok := positiveUint32Field(a, "declId")
+		if !ok {
+			return eng, null, errors.New("declId parameter must be a positive uint32")
+		}
+		res, err := eng.DeclDetail(declID)
 		if err != nil {
 			return eng, null, err
 		}

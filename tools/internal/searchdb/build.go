@@ -64,7 +64,14 @@ const (
 	maxSubareasPerArea           = 40
 	maxFeaturedMegas             = 12
 	maxFeaturedCandidatesPerArea = 4
+	maxGraphNodesPerPaper        = 64
+	maxGraphEdgesPerPaper        = 200
 )
+
+type paperGraphDecl struct {
+	node     ProofGraphNode
+	bodyRefs []string
+}
 
 type paperAccum struct {
 	id             string
@@ -78,6 +85,7 @@ type paperAccum struct {
 	correctionNote string
 	decls          []uint32
 	extraMegas     []uint32
+	graphDecls     []paperGraphDecl
 	totalDecls     int
 	megatheorems   int
 	areaCounts     map[string]int
@@ -859,6 +867,21 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 						} else if rec.Mega && len(pa.extraMegas) < maxDeclsPerPaper {
 							pa.extraMegas = append(pa.extraMegas, nextID)
 						}
+						if len(pa.graphDecls) < maxDeclsPerPaper {
+							pa.graphDecls = append(pa.graphDecls, paperGraphDecl{
+								node: ProofGraphNode{
+									ID:     rec.ID,
+									Name:   rec.Name,
+									Short:  rec.Short,
+									Kind:   rec.Kind,
+									Mega:   rec.Mega,
+									Line:   rec.Line,
+									Module: rec.Module,
+									File:   rec.File,
+								},
+								bodyRefs: d.BodyRefs,
+							})
+						}
 
 						if rec.Area != "" {
 							pa.areaCounts[rec.Area]++
@@ -1238,6 +1261,18 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			return nil, fmt.Errorf("write paper_decls %s: %w", pid, err)
 		}
 		inBatch++
+		if graph := buildPaperProofGraph(pa.graphDecls, pa.totalDecls); graph != nil && len(graph.Edges) > 0 {
+			graphBytes, err := json.Marshal(graph)
+			if err != nil {
+				_ = batch.Close()
+				return nil, fmt.Errorf("marshal paper_graph %s: %w", pid, err)
+			}
+			if err := batch.Set(KeyPaperGraph(pid), graphBytes); err != nil {
+				_ = batch.Close()
+				return nil, fmt.Errorf("write paper_graph %s: %w", pid, err)
+			}
+			inBatch++
+		}
 		if inBatch >= batchSize {
 			if err := flushBatch(); err != nil {
 				return nil, fmt.Errorf("flush paper batch: %w", err)
@@ -1421,6 +1456,236 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 	}
 	closed = true
 	return manifest, nil
+}
+
+func graphNodeKindRank(n ProofGraphNode) int {
+	if n.Mega || n.Kind == "megatheorem" {
+		return 0
+	}
+	if n.Kind == "theorem" || n.Kind == "lemma" {
+		return 1
+	}
+	return 2
+}
+
+// buildPaperProofGraph resolves directed intra-paper proof-body dependencies
+// (from -> to, where `to` references `from` in its signature or proof body)
+// and returns a bounded PaperProofGraph, or nil if no edges exist.
+func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGraph {
+	if len(decls) < 2 {
+		return nil
+	}
+
+	byFull := make(map[string][]int, len(decls))
+	byShort := make(map[string][]int, len(decls))
+	nodeByID := make(map[uint32]ProofGraphNode, len(decls))
+	for i, d := range decls {
+		nodeByID[d.node.ID] = d.node
+		if d.node.Name != "" {
+			byFull[d.node.Name] = append(byFull[d.node.Name], i)
+		}
+		if len(d.node.Short) >= 3 {
+			byShort[d.node.Short] = append(byShort[d.node.Short], i)
+		}
+	}
+
+	pickCandidate := func(cands []int, to ProofGraphNode) (uint32, bool) {
+		bestIdx := -1
+		bestSameMod := false
+		for _, ci := range cands {
+			from := decls[ci].node
+			if from.ID == to.ID {
+				continue
+			}
+			if from.File != "" && from.File == to.File && from.Line >= to.Line {
+				continue
+			}
+			sameMod := from.Module != "" && from.Module == to.Module
+			if bestIdx < 0 {
+				bestIdx = ci
+				bestSameMod = sameMod
+				continue
+			}
+			if sameMod != bestSameMod {
+				if sameMod {
+					bestIdx = ci
+					bestSameMod = true
+				}
+				continue
+			}
+			best := decls[bestIdx].node
+			if from.File != "" && from.File == to.File && best.File == to.File {
+				// Closest preceding declaration in the same file.
+				if from.Line > best.Line {
+					bestIdx = ci
+				}
+				continue
+			}
+			if from.ID < best.ID {
+				bestIdx = ci
+			}
+		}
+		if bestIdx < 0 {
+			return 0, false
+		}
+		return decls[bestIdx].node.ID, true
+	}
+
+	var edges []ProofGraphEdge
+	for _, to := range decls {
+		if len(to.bodyRefs) == 0 {
+			continue
+		}
+		seenFrom := make(map[uint32]struct{}, 8)
+		var qualifiedShortMatched map[string]struct{}
+
+		// Pass 1: resolve qualified (dotted) references first.
+		for _, ref := range to.bodyRefs {
+			dot := strings.LastIndexByte(ref, '.')
+			if dot < 0 {
+				continue
+			}
+			cands := byFull[ref]
+			if len(cands) == 0 {
+				continue
+			}
+			if fromID, ok := pickCandidate(cands, to.node); ok {
+				if _, dup := seenFrom[fromID]; !dup {
+					seenFrom[fromID] = struct{}{}
+					edges = append(edges, ProofGraphEdge{From: fromID, To: to.node.ID})
+				}
+				if qualifiedShortMatched == nil {
+					qualifiedShortMatched = make(map[string]struct{}, 4)
+				}
+				qualifiedShortMatched[ref[dot+1:]] = struct{}{}
+			}
+		}
+
+		// Pass 2: resolve unqualified short-name references.
+		for _, ref := range to.bodyRefs {
+			if strings.ContainsRune(ref, '.') {
+				continue
+			}
+			if qualifiedShortMatched != nil {
+				if _, already := qualifiedShortMatched[ref]; already {
+					continue
+				}
+			}
+			cands := byShort[ref]
+			if len(cands) == 0 {
+				continue
+			}
+			if fromID, ok := pickCandidate(cands, to.node); ok {
+				if _, dup := seenFrom[fromID]; !dup {
+					seenFrom[fromID] = struct{}{}
+					edges = append(edges, ProofGraphEdge{From: fromID, To: to.node.ID})
+				}
+			}
+		}
+	}
+
+	if len(edges) == 0 {
+		return nil
+	}
+
+	degree := make(map[uint32]int, len(decls))
+	for _, e := range edges {
+		degree[e.From]++
+		degree[e.To]++
+	}
+
+	// Prioritize connected nodes (megatheorems > theorems/lemmas > others, then degree desc, then ID asc).
+	connected := make([]ProofGraphNode, 0, len(degree))
+	for id := range degree {
+		if n, ok := nodeByID[id]; ok {
+			connected = append(connected, n)
+		}
+	}
+	if len(connected) > maxGraphNodesPerPaper {
+		sort.Slice(connected, func(i, j int) bool {
+			ri := graphNodeKindRank(connected[i])
+			rj := graphNodeKindRank(connected[j])
+			if ri != rj {
+				return ri < rj
+			}
+			di := degree[connected[i].ID]
+			dj := degree[connected[j].ID]
+			if di != dj {
+				return di > dj
+			}
+			return connected[i].ID < connected[j].ID
+		})
+		connected = connected[:maxGraphNodesPerPaper]
+		kept := make(map[uint32]struct{}, len(connected))
+		for _, n := range connected {
+			kept[n.ID] = struct{}{}
+		}
+		filtered := edges[:0]
+		for _, e := range edges {
+			if _, okF := kept[e.From]; okF {
+				if _, okT := kept[e.To]; okT {
+					filtered = append(filtered, e)
+				}
+			}
+		}
+		edges = filtered
+	}
+
+	if len(edges) == 0 {
+		return nil
+	}
+
+	if len(edges) > maxGraphEdgesPerPaper {
+		sort.Slice(edges, func(i, j int) bool {
+			ei, ej := edges[i], edges[j]
+			ri := min(graphNodeKindRank(nodeByID[ei.From]), graphNodeKindRank(nodeByID[ei.To]))
+			rj := min(graphNodeKindRank(nodeByID[ej.From]), graphNodeKindRank(nodeByID[ej.To]))
+			if ri != rj {
+				return ri < rj
+			}
+			di := degree[ei.From] + degree[ei.To]
+			dj := degree[ej.From] + degree[ej.To]
+			if di != dj {
+				return di > dj
+			}
+			if ei.From != ej.From {
+				return ei.From < ej.From
+			}
+			return ei.To < ej.To
+		})
+		edges = edges[:maxGraphEdgesPerPaper]
+	}
+
+	// Keep only nodes referenced by the final edge set, sorted deterministically.
+	finalSet := make(map[uint32]struct{}, len(connected))
+	for _, e := range edges {
+		finalSet[e.From] = struct{}{}
+		finalSet[e.To] = struct{}{}
+	}
+	nodes := make([]ProofGraphNode, 0, len(finalSet))
+	for id := range finalSet {
+		if n, ok := nodeByID[id]; ok {
+			nodes = append(nodes, n)
+		}
+	}
+	sort.Slice(nodes, func(i, j int) bool {
+		return nodes[i].ID < nodes[j].ID
+	})
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].From != edges[j].From {
+			return edges[i].From < edges[j].From
+		}
+		return edges[i].To < edges[j].To
+	})
+
+	if totalDecls < len(nodes) {
+		totalDecls = len(nodes)
+	}
+	return &PaperProofGraph{
+		Nodes:      nodes,
+		Edges:      edges,
+		TotalDecls: totalDecls,
+	}
 }
 
 func sortedFacets(m map[string][]uint32) []FacetCount {

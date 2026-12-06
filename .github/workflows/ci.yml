@@ -1,0 +1,39 @@
+name: PR CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+          cache-dependency-path: tools/go.sum
+
+      - name: Go vet, WASM build, and unit tests
+        working-directory: tools
+        run: |
+          go vet ./...
+          GOOS=js GOARCH=wasm go vet ./treedb-wasm
+          GOOS=js GOARCH=wasm go build -o /tmp/treedb.wasm ./treedb-wasm
+          go test ./...
+
+      - name: Check web JavaScript syntax
+        run: |
+          for f in web/*.js; do
+            node --check "$f"
+          done
