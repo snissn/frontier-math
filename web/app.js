@@ -393,7 +393,7 @@
     const w = getWorker();
     return new Promise((resolve, reject) => {
       pendingRpcs.set(id, { resolve, reject });
-      w.postMessage({ id, ...payload });
+      w.postMessage({ ...payload, id });
     });
   }
 
@@ -2245,7 +2245,7 @@
     let total = 0;
 
     try {
-      const res = await rpc({ op: "paper", id: paperId, limit: 120 });
+      const res = await rpc({ op: "paper", paperId, limit: 120 });
       if (seq !== paperSeq) return;
       const elapsedMs = typeof res?.elapsedMs === "number" ? res.elapsedMs : (performance.now() - t0);
       recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);

@@ -1431,13 +1431,16 @@ self.onmessage = e => {
                         throw makeCodedError("WORKER_ERROR", "TreeDB database is not open");
                     }
                     queryTelemetry = { hits: 0, misses: 0, netBytes: 0, recentBySeg: new Map() };
+                    const wasmReq = (req.op === "paper" && req.paperId)
+                        ? Object.assign({}, req, { id: req.paperId })
+                        : req;
                     let res;
                     try {
-                        res = await callWasm(req);
+                        res = await callWasm(wasmReq);
                     } catch (err) {
                         if (isLikelyStaleIndexError(err) && await autoRehydrateFromManifest(err.message)) {
                             queryTelemetry = { hits: 0, misses: 0, netBytes: 0, recentBySeg: new Map() };
-                            res = await callWasm(req);
+                            res = await callWasm(wasmReq);
                         } else {
                             throw err;
                         }
