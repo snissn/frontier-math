@@ -9,21 +9,17 @@ import (
 )
 
 var ignoredAuthorNorms = map[string]bool{
-	"":                 true,
-	"google deepmind":  true,
-	"deepmind":         true,
-	"openai":           true,
-	"anthropic":        true,
-	"axiom":            true,
-	"alpöge / claude":  true,
-	"et al":            true,
-	"et al.":           true,
-	"unknown":          true,
-	"anonymous":        true,
-	"various":          true,
-	"wikipedia":        true,
-	"mathlib":          true,
-	"stacks project":   true,
+	"":                   true,
+	"google deepmind":    true,
+	"deepmind":           true,
+	"et al":              true,
+	"et al.":             true,
+	"unknown":            true,
+	"anonymous":          true,
+	"various":            true,
+	"wikipedia":          true,
+	"mathlib":            true,
+	"stacks project":     true,
 	"the stacks project": true,
 }
 

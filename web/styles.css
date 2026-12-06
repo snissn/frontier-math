@@ -3479,3 +3479,151 @@ html, body {
     width: 100%;
   }
 }
+
+/* === Blueprint-Style Proof Dependency DAG Visualizer === */
+.bp-container {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.bp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.bp-summary {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.bp-controls {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.bp-hover-readout {
+  padding: 6px 12px;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-viewport {
+  width: 100%;
+  max-height: 360px;
+  overflow: auto;
+  padding: 6px;
+}
+
+.bp-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  color: var(--ink);
+}
+
+.bp-edge {
+  opacity: 0.34;
+  transition: opacity 120ms ease, stroke 120ms ease, stroke-width 120ms ease;
+}
+
+.bp-edge.is-dim {
+  opacity: 0.08;
+}
+
+.bp-edge.is-active {
+  opacity: 0.95;
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.bp-node {
+  transition: opacity 120ms ease;
+}
+
+.bp-node.is-dim {
+  opacity: 0.22;
+}
+
+.bp-node-box {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1.5;
+}
+
+.bp-node--lemma .bp-node-box {
+  stroke: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.bp-node--theorem .bp-node-box {
+  stroke: var(--accent);
+  stroke-width: 1.8;
+}
+
+.bp-node-inner {
+  stroke: color-mix(in srgb, var(--accent) 45%, transparent);
+  stroke-width: 1;
+}
+
+.bp-node--focus .bp-node-box {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.bp-node.is-related .bp-node-box {
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.bp-node-label {
+  fill: var(--ink);
+  font-family: var(--font-mono, monospace);
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.bp-node--focus .bp-node-label {
+  fill: #ffffff;
+  font-weight: 600;
+}
+
+.bp-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.bp-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bp-leg-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 10px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+}
+
+.bp-leg-swatch--def { border-radius: 3px; }
+.bp-leg-swatch--lemma { border-radius: 999px; border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+.bp-leg-swatch--thm { border-radius: 999px; border-color: var(--accent); border-width: 2px; }
+.bp-leg-swatch--focus { border-radius: 999px; background: var(--accent); border-color: var(--accent); }

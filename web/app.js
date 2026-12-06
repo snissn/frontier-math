@@ -109,7 +109,12 @@
     repoLabPills: $("repo-lab-pills"),
     directoryAuthorsSection: $("directory-authors-section"),
     directoryAuthorsGrid: $("directory-authors-grid"),
+    authorAreaFilter: $("author-area-filter"),
     authorDirFilter: $("author-dir-filter"),
+    drawerGraphSection: $("drawer-graph-section"),
+    drawerGraphContainer: $("drawer-graph-container"),
+    paperGraphSection: $("paper-graph-section"),
+    paperGraphContainer: $("paper-graph-container"),
     authorsMoreWrap: $("authors-more-wrap"),
     authorsMoreBtn: $("authors-more-btn"),
     authorRoom: $("author-room"),
@@ -1603,6 +1608,16 @@
       dom.openSourcesDrawerBtn.textContent = `${formatInt(totalRepos)} public frontier math repos`;
     }
 
+    // Populate Author Area Filter dropdown from Atlas areas (sorted by count desc)
+    if (dom.authorAreaFilter && dom.authorAreaFilter.options.length <= 1 && areas.length > 0) {
+      for (const a of areas.slice(0, 40)) {
+        const opt = document.createElement("option");
+        opt.value = a.name;
+        opt.textContent = a.name;
+        dom.authorAreaFilter.appendChild(opt);
+      }
+    }
+
     const AREAS_PER_PAGE = 12;
     const totalAreaPages = Math.max(1, Math.ceil(areas.length / AREAS_PER_PAGE));
     if (state.areasPage >= totalAreaPages) state.areasPage = totalAreaPages - 1;
@@ -2353,6 +2368,19 @@
       return String(a.name || "").localeCompare(String(b.name || ""));
     });
 
+    // Paper Theorem Blueprint Graph (interactive DAG across the paper's Theorem Spine)
+    if (dom.paperGraphSection && dom.paperGraphContainer && window.ProofBlueprintGraph) {
+      const pGraph = window.ProofBlueprintGraph.extractPaperBlueprintGraph(sorted);
+      if (pGraph && pGraph.nodes.length >= 2) {
+        dom.paperGraphSection.hidden = false;
+        window.ProofBlueprintGraph.renderBlueprintDAG(dom.paperGraphContainer, pGraph, {
+          onSelectNode: decl => openInspector(decl, { fromPaper: paper })
+        });
+      } else {
+        dom.paperGraphSection.hidden = true;
+      }
+    }
+
     dom.paperSpineCount.textContent = formatInt(total || sorted.length);
     dom.paperSpineList.textContent = "";
     if (sorted.length === 0) {
@@ -2569,12 +2597,30 @@
       dom.drawerRefsSection.hidden = true;
     }
 
-    // Live Lean 4 Source Code Viewer
+    // Live Lean 4 Source Code Viewer + Proof Dependency Graph + Module Siblings
+    if (dom.drawerGraphSection) dom.drawerGraphSection.hidden = true;
     dom.drawerSourceFile.textContent = hit.file ? `${hit.file}#L${hit.line || 1}` : "";
-    loadSourceContext(hit, commit, seq);
-
-    // Module sibling declarations via TreeDB WASM module RPC
-    loadModuleSiblings(hit, seq);
+    let cachedSourceText = null;
+    let cachedSiblings = null;
+    const tryRenderProofGraph = () => {
+      if (seq !== inspectSeq || !dom.drawerGraphSection || !dom.drawerGraphContainer || !window.ProofBlueprintGraph) return;
+      if (!Array.isArray(cachedSiblings) || cachedSiblings.length < 2) return;
+      const graph = window.ProofBlueprintGraph.extractModuleProofGraph(cachedSourceText, cachedSiblings, hit);
+      if (graph && graph.nodes.length >= 2 && (graph.edges.length > 0 || cachedSourceText !== null)) {
+        dom.drawerGraphSection.hidden = false;
+        window.ProofBlueprintGraph.renderBlueprintDAG(dom.drawerGraphContainer, graph, {
+          onSelectNode: decl => openInspector(decl, { fromPaper })
+        });
+      }
+    };
+    loadSourceContext(hit, commit, seq).then(srcText => {
+      cachedSourceText = srcText || null;
+      tryRenderProofGraph();
+    });
+    loadModuleSiblings(hit, seq).then(sibs => {
+      cachedSiblings = sibs || null;
+      tryRenderProofGraph();
+    });
 
     dom.drawerClose.focus();
   }
@@ -2653,8 +2699,9 @@
     dom.drawerSourceStatus.hidden = true;
     dom.drawerSourceCode.hidden = false;
     if (targetEl) {
-      targetEl.scrollIntoView({ block: "center" });
+      dom.drawerSourceCode.scrollTop = Math.max(0, targetEl.offsetTop - Math.floor(dom.drawerSourceCode.clientHeight / 2));
     }
+    return text;
   }
 
   async function loadModuleSiblings(hit, seq) {
@@ -2691,9 +2738,11 @@
         frag.appendChild(btn);
       }
       dom.drawerSiblingsList.appendChild(frag);
+      return decls;
     } catch (_) {
-      if (seq !== inspectSeq) return;
+      if (seq !== inspectSeq) return [];
       dom.drawerSiblingsCount.textContent = "0";
+      return [];
     }
   }
 
@@ -3887,8 +3936,9 @@
     }
     const offset = state.authorsPage * AUTHORS_PER_PAGE;
     dom.directoryAuthorsGrid.innerHTML = '<div class="search-loading-state">Loading authors&hellip;</div>';
+    const effectiveAuthorQ = [state.authorsQuery, dom.authorAreaFilter?.value || ""].filter(Boolean).join(" ").trim();
     try {
-      const res = await rpc({ op: "authors", q: state.authorsQuery, limit: AUTHORS_PER_PAGE, offset });
+      const res = await rpc({ op: "authors", q: effectiveAuthorQ, limit: AUTHORS_PER_PAGE, offset });
       const batch = Array.isArray(res?.authors) ? res.authors : [];
       state.authorsTotal = typeof res?.total === "number" ? res.total : batch.length;
       state.authorsList = batch;
@@ -4095,7 +4145,6 @@
       const coauthors = Array.isArray(author.coauthors) ? author.coauthors : [];
       if (coauthors.length > 0) {
         dom.authorGraphWrap.hidden = false;
-        renderCoauthorGraphSVG(author);
         dom.authorCoauthorsStrip.textContent = "";
         for (const co of coauthors) {
           const b = document.createElement("button");
@@ -4312,6 +4361,9 @@
       state.repoDirQuery = dom.repoDirFilter.value || "";
       renderReposDirectory();
     });
+  }
+  if (dom.authorAreaFilter) {
+    dom.authorAreaFilter.addEventListener("change", () => loadAuthorsDirectory({ reset: true }));
   }
   if (dom.authorDirFilter) {
     let authorTimer = null;

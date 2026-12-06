@@ -352,7 +352,10 @@
                 <h2 class="atlas-heading">Authors &amp; Co-Author Network</h2>
               </div>
               <div class="section-head-right">
-                <input id="author-dir-filter" class="dir-filter-input" type="search" placeholder="Filter authors (e.g. Kaneko, Lester, Serre)&hellip;" aria-label="Filter authors">
+                <select id="author-area-filter" class="tactile-select" aria-label="Filter authors by mathematical area" style="width:auto;min-width:150px;">
+                  <option value="">All areas</option>
+                </select>
+                <input id="author-dir-filter" class="dir-filter-input" type="search" placeholder="Filter authors (e.g. Kaneko, OpenAI, Serre)&hellip;" aria-label="Filter authors">
                 <div class="section-pager" id="authors-pager" hidden>
                   <button id="authors-prev-btn" class="tactile-btn tactile-btn--secondary tactile-btn--xs" type="button">&larr; Prev</button>
                   <span id="authors-page-info" class="atlas-summary tabular"></span>
@@ -383,10 +386,9 @@
             </div>
             <div id="author-graph-wrap" class="author-graph-wrap" hidden>
               <div class="author-graph-head">
-                <span class="eyebrow">CO-AUTHOR COLLABORATION GRAPH</span>
-                <span class="author-graph-hint">Click any co-author node to explore their formalized papers</span>
+                <span class="eyebrow">CO-AUTHORS</span>
+                <span class="author-graph-hint">Click any co-author to explore their formalized papers</span>
               </div>
-              <div id="author-graph-svg" class="author-graph-svg"></div>
               <div id="author-coauthors-strip" class="subtopics-strip"></div>
             </div>
           </div>
@@ -493,6 +495,14 @@
         <ul id="drawer-refs-list" class="refs-list"></ul>
       </section>
 
+      <section class="drawer-section" id="drawer-graph-section" hidden>
+        <div class="drawer-section-head">
+          <h3 class="drawer-section-title">Proof Dependency Graph</h3>
+          <span class="drawer-source-file">Blueprint DAG</span>
+        </div>
+        <div id="drawer-graph-container" class="bp-container"></div>
+      </section>
+
       <section class="drawer-section" id="drawer-source-section">
         <div class="drawer-section-head">
           <h3 class="drawer-section-title">Lean 4 Source Context</h3>
@@ -526,6 +536,14 @@
           <span id="paper-modules-count" class="facet-count tabular"></span>
         </div>
         <div id="paper-modules-list" class="paper-modules-list"></div>
+      </section>
+
+      <section class="drawer-section" id="paper-graph-section" hidden>
+        <div class="drawer-section-head">
+          <h3 class="drawer-section-title">Theorem Blueprint Graph</h3>
+          <span class="drawer-source-file">Interactive DAG</span>
+        </div>
+        <div id="paper-graph-container" class="bp-container"></div>
       </section>
 
       <section class="drawer-section" id="paper-spine-section">
@@ -641,6 +659,7 @@
   </section>
   <div id="opfs-piece-tooltip" class="piece-tooltip tabular" role="tooltip" hidden></div>
 
+  <script src="./proof_graph.js" defer></script>
   <script src="./app.js" defer></script>
 </body>
 </html>
