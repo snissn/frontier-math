@@ -1,0 +1,582 @@
+package searchdb
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/snissn/gomap/TreeDB/iterator"
+)
+
+func normalizeToInt8(src []float64) []int8 {
+	var normSq float64
+	for _, v := range src {
+		normSq += v * v
+	}
+	out := make([]int8, len(src))
+	if normSq == 0 {
+		return out
+	}
+	inv := 127.0 / math.Sqrt(normSq)
+	for i, v := range src {
+		r := math.Round(v * inv)
+		if r > 127 {
+			r = 127
+		} else if r < -127 {
+			r = -127
+		}
+		out[i] = int8(r)
+	}
+	return out
+}
+
+func TestSQ4QuantizeAndDotAccuracy(t *testing.T) {
+	if got := sq4CodeSize(64); got != 40 {
+		t.Fatalf("sq4CodeSize(64) = %d, want 40", got)
+	}
+	if got := sq4CodeSize(63); got != 40 {
+		t.Fatalf("sq4CodeSize(63) = %d, want 40", got)
+	}
+
+	// Constant vector (span == 0) edge case.
+	constVec := make([]int8, 17)
+	for i := range constVec {
+		constVec[i] = -12
+	}
+	constCode := make([]byte, sq4CodeSize(len(constVec)))
+	quantizeSQ4(constVec, constCode)
+	qConst := make([]int8, 17)
+	for i := range qConst {
+		qConst[i] = 5
+	}
+	qfC, qSumC := int8ToFloat32Query(qConst)
+	gotConst := dotSQ4(qfC, qSumC, constCode, len(constVec))
+	wantConst := float32(dotInt8(qConst, constVec))
+	if math.Abs(float64(gotConst-wantConst)) > 1e-3 {
+		t.Fatalf("constant vector dotSQ4=%v want=%v", gotConst, wantConst)
+	}
+
+	// Accuracy over 200 random unit-normalized 64-dim vector pairs.
+	rng := rand.New(rand.NewSource(12345))
+	const dims = 64
+	const pairs = 200
+	exact := make([]float64, pairs)
+	approx := make([]float64, pairs)
+	var sumAbsCosErr float64
+	code := make([]byte, sq4CodeSize(dims))
+	rawF := make([]float64, dims)
+
+	for p := 0; p < pairs; p++ {
+		for d := 0; d < dims; d++ {
+			rawF[d] = rng.NormFloat64()
+		}
+		v := normalizeToInt8(rawF)
+		for d := 0; d < dims; d++ {
+			rawF[d] = rng.NormFloat64()
+		}
+		q := normalizeToInt8(rawF)
+
+		quantizeSQ4(v, code)
+		qf, qSum := int8ToFloat32Query(q)
+		eDot := float64(dotInt8(q, v))
+		aDot := float64(dotSQ4(qf, qSum, code, dims))
+		exact[p] = eDot
+		approx[p] = aDot
+		sumAbsCosErr += math.Abs(eDot-aDot) / 16129.0
+	}
+
+	meanCosErr := sumAbsCosErr / pairs
+	if meanCosErr > 0.03 {
+		t.Fatalf("SQ4 mean abs cosine error = %.4f, want <= 0.03", meanCosErr)
+	}
+
+	// Pearson correlation between exact and SQ4 dots.
+	var meanE, meanA float64
+	for i := 0; i < pairs; i++ {
+		meanE += exact[i]
+		meanA += approx[i]
+	}
+	meanE /= pairs
+	meanA /= pairs
+	var cov, varE, varA float64
+	for i := 0; i < pairs; i++ {
+		de := exact[i] - meanE
+		da := approx[i] - meanA
+		cov += de * da
+		varE += de * de
+		varA += da * da
+	}
+	corr := cov / math.Sqrt(varE*varA)
+	if corr < 0.985 {
+		t.Fatalf("SQ4 Pearson correlation = %.5f, want >= 0.985", corr)
+	}
+
+	// Verify zero heap allocations in dotSQ4.
+	qf, qSum := int8ToFloat32Query(make([]int8, dims))
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = dotSQ4(qf, qSum, code, dims)
+	})
+	if allocs != 0 {
+		t.Fatalf("dotSQ4 allocs = %.1f, want 0", allocs)
+	}
+}
+
+type countingReadStore struct {
+	inner ReadStore
+
+	mu           sync.Mutex
+	hnswBlkGets  map[string]int
+	vecChunkGets map[string]int
+}
+
+func newCountingReadStore(inner ReadStore) *countingReadStore {
+	return &countingReadStore{
+		inner:        inner,
+		hnswBlkGets:  make(map[string]int),
+		vecChunkGets: make(map[string]int),
+	}
+}
+
+func (c *countingReadStore) Get(key []byte) ([]byte, error) {
+	if bytes.HasPrefix(key, []byte("vec:hnsw:blk:")) {
+		c.mu.Lock()
+		c.hnswBlkGets[string(key)]++
+		c.mu.Unlock()
+	} else if bytes.HasPrefix(key, []byte("vec:chunk:")) {
+		c.mu.Lock()
+		c.vecChunkGets[string(key)]++
+		c.mu.Unlock()
+	}
+	return c.inner.Get(key)
+}
+
+func (c *countingReadStore) Iterator(start, end []byte) (iterator.Iterator, error) {
+	return c.inner.Iterator(start, end)
+}
+
+func (c *countingReadStore) Close() error {
+	return c.inner.Close()
+}
+
+func writeTestManifest(t *testing.T, dir string, totalDocs int) {
+	t.Helper()
+	db, err := OpenForBuild(dir)
+	if err != nil {
+		t.Fatalf("OpenForBuild: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	m := Manifest{
+		SchemaVersion: 1,
+		TotalFiles:    totalDocs,
+	}
+	mb, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	if err := db.Set(KeyManifest, mb); err != nil {
+		t.Fatalf("set manifest: %v", err)
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatalf("checkpoint manifest: %v", err)
+	}
+}
+
+func writeSyntheticPotionBins(t *testing.T, dir string, dims, numDocs, numClusters int) (vocabPath, docsPath string, docIDs []uint32, docVecs [][]int8, centroids [][]int8) {
+	t.Helper()
+	rng := rand.New(rand.NewSource(2026))
+
+	centroidsF := make([][]float64, numClusters)
+	centroids = make([][]int8, numClusters)
+	for c := 0; c < numClusters; c++ {
+		v := make([]float64, dims)
+		for d := 0; d < dims; d++ {
+			v[d] = rng.NormFloat64()
+		}
+		// Normalize centroid
+		var norm float64
+		for d := 0; d < dims; d++ {
+			norm += v[d] * v[d]
+		}
+		norm = math.Sqrt(norm)
+		for d := 0; d < dims; d++ {
+			v[d] /= norm
+		}
+		centroidsF[c] = v
+		centroids[c] = normalizeToInt8(v)
+	}
+
+	// Write vocab bin with one token per cluster ("cluster0" .. "cluster11").
+	vocabPath = filepath.Join(dir, "vocab.bin")
+	var vb bytes.Buffer
+	vb.WriteString("PVOC")
+	_ = binary.Write(&vb, binary.LittleEndian, uint32(dims))
+	_ = binary.Write(&vb, binary.LittleEndian, uint32(numClusters))
+	for c := 0; c < numClusters; c++ {
+		tok := fmt.Sprintf("cluster%d", c)
+		_ = binary.Write(&vb, binary.LittleEndian, uint16(len(tok)))
+		vb.WriteString(tok)
+		for d := 0; d < dims; d++ {
+			vb.WriteByte(byte(centroids[c][d]))
+		}
+	}
+	if err := os.WriteFile(vocabPath, vb.Bytes(), 0o644); err != nil {
+		t.Fatalf("write vocab.bin: %v", err)
+	}
+
+	// Generate clustered vectors in cluster order (matching realistic corpus ordering).
+	docIDs = make([]uint32, numDocs)
+	docVecs = make([][]int8, numDocs)
+	docsPath = filepath.Join(dir, "docs.bin")
+	var db bytes.Buffer
+	db.WriteString("PDOC")
+	_ = binary.Write(&db, binary.LittleEndian, uint32(dims))
+	_ = binary.Write(&db, binary.LittleEndian, uint32(numDocs))
+
+	tmp := make([]float64, dims)
+	for i := 0; i < numDocs; i++ {
+		c := (i * numClusters) / numDocs
+		if c >= numClusters {
+			c = numClusters - 1
+		}
+		for d := 0; d < dims; d++ {
+			tmp[d] = centroidsF[c][d] + 0.06*rng.NormFloat64()
+		}
+		iv := normalizeToInt8(tmp)
+		id := uint32(1000 + i*3) // non-identity docID != nodeID
+		docIDs[i] = id
+		docVecs[i] = iv
+		_ = binary.Write(&db, binary.LittleEndian, id)
+		for d := 0; d < dims; d++ {
+			db.WriteByte(byte(iv[d]))
+		}
+	}
+	if err := os.WriteFile(docsPath, db.Bytes(), 0o644); err != nil {
+		t.Fatalf("write docs.bin: %v", err)
+	}
+	return vocabPath, docsPath, docIDs, docVecs, centroids
+}
+
+func TestHNSWRoundTripRecallAndSublinearBlocks(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbDir := filepath.Join(tmpDir, "db")
+	const (
+		dims        = 64
+		numDocs     = 1500
+		numClusters = 12
+		topK        = 10
+	)
+
+	writeTestManifest(t, dbDir, numDocs)
+	vocabPath, docsPath, _, _, centroids := writeSyntheticPotionBins(t, tmpDir, dims, numDocs, numClusters)
+
+	vmeta, err := IngestPotionVectors(dbDir, vocabPath, docsPath, "synthetic-64d")
+	if err != nil {
+		t.Fatalf("IngestPotionVectors: %v", err)
+	}
+	if vmeta.Count != numDocs || vmeta.Dims != dims {
+		t.Fatalf("unexpected VectorMeta: %+v", vmeta)
+	}
+
+	// Reopen in read-only mode (same readonly.DB path as WASM).
+	roDB, err := OpenReadOnly(dbDir)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	counted := newCountingReadStore(roDB)
+	eng, err := NewEngine(counted)
+	if err != nil {
+		_ = roDB.Close()
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// 1. Verify sublinear block visits on a single cold query.
+	totalBlocks := (numDocs + hnswDefaultBlockSize - 1) / hnswDefaultBlockSize // 6 blocks
+	hits0, err := eng.vectorSearch([]string{"cluster11"}, nil, topK)
+	if err != nil {
+		t.Fatalf("vectorSearch(cluster11): %v", err)
+	}
+	if len(hits0) != topK {
+		t.Fatalf("got %d hits, want %d", len(hits0), topK)
+	}
+
+	counted.mu.Lock()
+	coldBlocksVisited := len(counted.hnswBlkGets)
+	coldBlkGetsTotal := 0
+	for _, n := range counted.hnswBlkGets {
+		coldBlkGetsTotal += n
+	}
+	counted.mu.Unlock()
+	t.Logf("cold query visited %d / %d HNSW blocks (%d Get calls)", coldBlocksVisited, totalBlocks, coldBlkGetsTotal)
+	if coldBlocksVisited == 0 || coldBlocksVisited >= totalBlocks {
+		t.Fatalf("expected sublinear block visits: visited %d of %d total blocks", coldBlocksVisited, totalBlocks)
+	}
+
+	// 2. Verify repeat query uses cached blocks (0 additional block Get calls).
+	_, err = eng.vectorSearch([]string{"cluster11"}, nil, topK)
+	if err != nil {
+		t.Fatalf("repeat vectorSearch(cluster11): %v", err)
+	}
+	counted.mu.Lock()
+	afterRepeatGets := 0
+	for _, n := range counted.hnswBlkGets {
+		afterRepeatGets += n
+	}
+	counted.mu.Unlock()
+	if afterRepeatGets != coldBlkGetsTotal {
+		t.Fatalf("repeat query fetched extra blocks: before=%d after=%d", coldBlkGetsTotal, afterRepeatGets)
+	}
+
+	// 3. Measure recall@10 across 24 queries (12 cluster centroids + 12 perturbed queries).
+	emeta, err := eng.ensureVecMeta()
+	if err != nil || emeta == nil {
+		t.Fatalf("ensureVecMeta: %v", err)
+	}
+	rng := rand.New(rand.NewSource(999))
+	queries := make([][]int8, 0, numClusters*2)
+	for c := 0; c < numClusters; c++ {
+		queries = append(queries, centroids[c])
+		qf := make([]float64, dims)
+		for d := 0; d < dims; d++ {
+			qf[d] = float64(centroids[c][d])/127.0 + 0.05*rng.NormFloat64()
+		}
+		queries = append(queries, normalizeToInt8(qf))
+	}
+
+	var totalRecall float64
+	for qi, qvec := range queries {
+		got, err := eng.vectorSearchByVec(emeta, qvec, nil, topK)
+		if err != nil {
+			t.Fatalf("query %d HNSW search: %v", qi, err)
+		}
+		want, err := eng.vectorSearchBruteForce(qvec, nil, topK)
+		if err != nil {
+			t.Fatalf("query %d brute-force search: %v", qi, err)
+		}
+		if len(want) == 0 {
+			continue
+		}
+		wantSet := make(map[uint32]float32, len(want))
+		for _, w := range want {
+			wantSet[w.id] = w.score
+		}
+		matched := 0
+		for _, g := range got {
+			if ws, ok := wantSet[g.id]; ok {
+				matched++
+				// Exact int8 rerank must produce identical scores to brute force!
+				if math.Abs(float64(g.score-ws)) > 1e-6 {
+					t.Fatalf("query %d doc %d score mismatch: hnsw=%v brute=%v", qi, g.id, g.score, ws)
+				}
+			}
+		}
+		totalRecall += float64(matched) / float64(len(want))
+	}
+	avgRecall := totalRecall / float64(len(queries))
+	t.Logf("HNSW u4 + exact int8 rerank average recall@%d over %d queries = %.4f", topK, len(queries), avgRecall)
+	if avgRecall < 0.90 {
+		t.Fatalf("recall@%d = %.4f, want >= 0.90", topK, avgRecall)
+	}
+}
+
+func TestHNSWFilteredSearch(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbDir := filepath.Join(tmpDir, "db")
+	const (
+		dims        = 64
+		numDocs     = 1500
+		numClusters = 12
+		topK        = 10
+	)
+
+	writeTestManifest(t, dbDir, numDocs)
+	vocabPath, docsPath, docIDs, _, _ := writeSyntheticPotionBins(t, tmpDir, dims, numDocs, numClusters)
+	if _, err := IngestPotionVectors(dbDir, vocabPath, docsPath, "synthetic-64d"); err != nil {
+		t.Fatalf("IngestPotionVectors: %v", err)
+	}
+
+	eng, err := OpenEngine(dbDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// Allow every 3rd document (~33% selectivity).
+	allowed := make(map[uint32]struct{}, numDocs/3)
+	for i := 0; i < numDocs; i += 3 {
+		allowed[docIDs[i]] = struct{}{}
+	}
+
+	got, err := eng.vectorSearch([]string{"cluster5"}, allowed, topK)
+	if err != nil {
+		t.Fatalf("filtered vectorSearch: %v", err)
+	}
+	if len(got) != topK {
+		t.Fatalf("filtered vectorSearch returned %d hits, want %d", len(got), topK)
+	}
+	for i, h := range got {
+		if _, ok := allowed[h.id]; !ok {
+			t.Fatalf("hit %d docID=%d not in allowedSet", i, h.id)
+		}
+		if i > 0 && got[i].score > got[i-1].score {
+			t.Fatalf("results not sorted descending at %d: %v > %v", i, got[i].score, got[i-1].score)
+		}
+	}
+
+	// Check recall against filtered brute-force.
+	qvec, ok := eng.embedQuery([]string{"cluster5"}, dims)
+	if !ok {
+		t.Fatal("embedQuery failed")
+	}
+	want, err := eng.vectorSearchBruteForce(qvec, allowed, topK)
+	if err != nil {
+		t.Fatalf("filtered brute force: %v", err)
+	}
+	wantSet := make(map[uint32]struct{}, len(want))
+	for _, w := range want {
+		wantSet[w.id] = struct{}{}
+	}
+	matched := 0
+	for _, g := range got {
+		if _, ok := wantSet[g.id]; ok {
+			matched++
+		}
+	}
+	recall := float64(matched) / float64(len(want))
+	t.Logf("filtered recall@%d (33%% selectivity) = %.4f", topK, recall)
+	if recall < 0.80 {
+		t.Fatalf("filtered recall@%d = %.4f, want >= 0.80", topK, recall)
+	}
+}
+
+func TestHNSWFallbackWithoutMeta(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbDir := filepath.Join(tmpDir, "db")
+	const dims = 32
+
+	// Create an "old pack" containing vec:meta, vec:tok:*, vec:chunk:0 but NO vec:hnsw:meta.
+	writeTestManifest(t, dbDir, 3)
+	db, err := OpenForBuild(dbDir)
+	if err != nil {
+		t.Fatalf("OpenForBuild: %v", err)
+	}
+
+	q := make([]int8, dims)
+	for d := 0; d < dims; d++ {
+		q[d] = 22
+	}
+	tokBytes := make([]byte, dims)
+	for d := 0; d < dims; d++ {
+		tokBytes[d] = byte(q[d])
+	}
+	if err := db.Set(KeyVecTok("algebra"), tokBytes); err != nil {
+		t.Fatalf("set vec:tok: %v", err)
+	}
+
+	// Write 3 docs in vec:chunk:0 with descending similarity to q.
+	var chunk bytes.Buffer
+	docScales := []struct {
+		id    uint32
+		scale int8
+	}{
+		{id: 10, scale: 10},
+		{id: 20, scale: 22},
+		{id: 30, scale: 15},
+	}
+	for _, ds := range docScales {
+		_ = binary.Write(&chunk, binary.LittleEndian, ds.id)
+		for d := 0; d < dims; d++ {
+			chunk.WriteByte(byte(ds.scale))
+		}
+	}
+	if err := db.Set(KeyVecChunk(0), chunk.Bytes()); err != nil {
+		t.Fatalf("set vec:chunk:0: %v", err)
+	}
+	metaBytes, _ := json.Marshal(&VectorMeta{
+		Model:     "legacy",
+		Dims:      dims,
+		Count:     3,
+		ChunkSize: vecChunkSize,
+		Chunks:    1,
+	})
+	if err := db.Set(KeyVecMeta, metaBytes); err != nil {
+		t.Fatalf("set vec:meta: %v", err)
+	}
+	if err := db.Checkpoint(); err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	_ = db.Close()
+
+	eng, err := OpenEngine(dbDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	hits, err := eng.vectorSearch([]string{"algebra"}, nil, 3)
+	if err != nil {
+		t.Fatalf("fallback vectorSearch: %v", err)
+	}
+	if len(hits) != 3 {
+		t.Fatalf("got %d hits, want 3", len(hits))
+	}
+	if hits[0].id != 20 || hits[1].id != 30 || hits[2].id != 10 {
+		t.Fatalf("unexpected fallback ranking: %+v", hits)
+	}
+}
+
+func TestHNSWConcurrentQueries(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbDir := filepath.Join(tmpDir, "db")
+	const (
+		dims        = 64
+		numDocs     = 600
+		numClusters = 8
+	)
+
+	writeTestManifest(t, dbDir, numDocs)
+	vocabPath, docsPath, _, _, _ := writeSyntheticPotionBins(t, tmpDir, dims, numDocs, numClusters)
+	if _, err := IngestPotionVectors(dbDir, vocabPath, docsPath, "synthetic-64d"); err != nil {
+		t.Fatalf("IngestPotionVectors: %v", err)
+	}
+
+	eng, err := OpenEngine(dbDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for r := 0; r < 4; r++ {
+				tok := fmt.Sprintf("cluster%d", (id+r)%numClusters)
+				hits, err := eng.vectorSearch([]string{strings.ToLower(tok)}, nil, 10)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if len(hits) == 0 {
+					errs <- fmt.Errorf("empty hits for %s", tok)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent query error: %v", err)
+	}
+}

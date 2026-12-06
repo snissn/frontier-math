@@ -11,6 +11,7 @@ import (
 const (
 	KeyVecMetaPrefix = "vec:meta"
 	vecChunkSize     = 2048
+	vecMinDot        = 2200 // ~0.136 cosine threshold (127*127 = 16129)
 )
 
 var KeyVecMeta = []byte("vec:meta")
@@ -33,6 +34,8 @@ type VectorMeta struct {
 	Count     int    `json:"count"`
 	ChunkSize int    `json:"chunk_size"`
 	Chunks    int    `json:"chunks"`
+
+	hnsw *hnswState // lazy-loaded HNSW metadata, upper graph, and block/chunk caches
 }
 
 type vecDocChunk struct {
@@ -45,6 +48,67 @@ type vecScore struct {
 	score float32
 }
 
+func decodeVecDocChunk(cb []byte, dims int) *vecDocChunk {
+	recSize := 4 + dims
+	if dims <= 0 || len(cb) == 0 || len(cb)%recSize != 0 {
+		return nil
+	}
+	n := len(cb) / recSize
+	ids := make([]uint32, n)
+	vecs := make([]int8, n*dims)
+	for i := 0; i < n; i++ {
+		off := i * recSize
+		ids[i] = binary.LittleEndian.Uint32(cb[off : off+4])
+		voff := i * dims
+		for d := 0; d < dims; d++ {
+			vecs[voff+d] = int8(cb[off+4+d])
+		}
+	}
+	return &vecDocChunk{ids: ids, vecs: vecs}
+}
+
+func (e *Engine) ensureVecMeta() (*VectorMeta, error) {
+	e.mu.RLock()
+	if e.vecMeta != nil {
+		meta := e.vecMeta
+		e.mu.RUnlock()
+		return meta, nil
+	}
+	if e.vecChecked {
+		e.mu.RUnlock()
+		return nil, nil
+	}
+	e.mu.RUnlock()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.vecMeta != nil {
+		return e.vecMeta, nil
+	}
+	if e.vecChecked {
+		return nil, nil
+	}
+	raw, err := e.db.Get(KeyVecMeta)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		e.vecChecked = true
+		return nil, nil
+	}
+	var meta VectorMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return nil, err
+	}
+	if meta.Dims <= 0 || meta.Count <= 0 || meta.Chunks <= 0 {
+		e.vecChecked = true
+		return nil, nil
+	}
+	meta.hnsw = newHNSWState()
+	e.vecMeta = &meta
+	return e.vecMeta, nil
+}
+
 func (e *Engine) ensureVectors() (*VectorMeta, []vecDocChunk, error) {
 	e.mu.RLock()
 	if e.vecChecked {
@@ -54,52 +118,29 @@ func (e *Engine) ensureVectors() (*VectorMeta, []vecDocChunk, error) {
 	}
 	e.mu.RUnlock()
 
+	meta, err := e.ensureVecMeta()
+	if err != nil || meta == nil {
+		return nil, nil, err
+	}
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.vecChecked {
 		return e.vecMeta, e.vecChunks, nil
 	}
-	raw, err := e.db.Get(KeyVecMeta)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(raw) == 0 {
-		e.vecChecked = true
-		return nil, nil, nil
-	}
-	var meta VectorMeta
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		return nil, nil, err
-	}
-	if meta.Dims <= 0 || meta.Count <= 0 || meta.Chunks <= 0 {
-		e.vecChecked = true
-		return nil, nil, nil
-	}
 
 	chunks := make([]vecDocChunk, 0, meta.Chunks)
-	recSize := 4 + meta.Dims
 	for cid := uint32(0); cid < uint32(meta.Chunks); cid++ {
 		cb, err := e.db.Get(KeyVecChunk(cid))
 		if err != nil {
 			return nil, nil, err
 		}
-		if len(cb) == 0 || len(cb)%recSize != 0 {
+		ch := decodeVecDocChunk(cb, meta.Dims)
+		if ch == nil {
 			continue
 		}
-		n := len(cb) / recSize
-		ids := make([]uint32, n)
-		vecs := make([]int8, n*meta.Dims)
-		for i := 0; i < n; i++ {
-			off := i * recSize
-			ids[i] = binary.LittleEndian.Uint32(cb[off : off+4])
-			voff := i * meta.Dims
-			for d := 0; d < meta.Dims; d++ {
-				vecs[voff+d] = int8(cb[off+4+d])
-			}
-		}
-		chunks = append(chunks, vecDocChunk{ids: ids, vecs: vecs})
+		chunks = append(chunks, *ch)
 	}
-	e.vecMeta = &meta
 	e.vecChunks = chunks
 	e.vecChecked = true
 	return e.vecMeta, e.vecChunks, nil
@@ -158,18 +199,40 @@ func (e *Engine) embedQuery(terms []string, dims int) ([]int8, bool) {
 }
 
 // vectorSearch returns the top-K docIDs by cosine similarity against qvec,
-// optionally restricted to allowedSet (nil means unrestricted).
+// optionally restricted to allowedSet (nil means unrestricted). Uses HNSW SQ4
+// + exact int8 rerank when vec:hnsw:meta is present, and falls back cleanly to
+// full vec:chunk:* scanning on older packs.
 func (e *Engine) vectorSearch(terms []string, allowedSet map[uint32]struct{}, topK int) ([]vecScore, error) {
+	vmeta, err := e.ensureVecMeta()
+	if err != nil || vmeta == nil {
+		return nil, err
+	}
+	qvec, ok := e.embedQuery(terms, vmeta.Dims)
+	if !ok {
+		return nil, nil
+	}
+	return e.vectorSearchByVec(vmeta, qvec, allowedSet, topK)
+}
+
+func (e *Engine) vectorSearchByVec(vmeta *VectorMeta, qvec []int8, allowedSet map[uint32]struct{}, topK int) ([]vecScore, error) {
+	if vmeta.hnsw != nil {
+		hmeta, upper, err := e.ensureHNSW(vmeta.hnsw)
+		if err != nil {
+			return nil, err
+		}
+		if hmeta != nil {
+			return e.hnswSearch(vmeta.hnsw, hmeta, upper, qvec, allowedSet, topK)
+		}
+	}
+	return e.vectorSearchBruteForce(qvec, allowedSet, topK)
+}
+
+func (e *Engine) vectorSearchBruteForce(qvec []int8, allowedSet map[uint32]struct{}, topK int) ([]vecScore, error) {
 	meta, chunks, err := e.ensureVectors()
 	if err != nil || meta == nil || len(chunks) == 0 {
 		return nil, err
 	}
-	qvec, ok := e.embedQuery(terms, meta.Dims)
-	if !ok {
-		return nil, nil
-	}
 	dims := meta.Dims
-	const minDot = 2200 // ~0.136 cosine threshold (127*127 = 16129)
 	scored := make([]vecScore, 0, topK*2)
 
 	for ci := range chunks {
@@ -186,7 +249,7 @@ func (e *Engine) vectorSearch(terms []string, allowedSet map[uint32]struct{}, to
 			for d := 0; d < dims; d++ {
 				dot += int32(vecs[base+d]) * int32(qvec[d])
 			}
-			if dot >= minDot {
+			if dot >= vecMinDot {
 				scored = append(scored, vecScore{id: id, score: float32(dot) / 16129.0})
 			}
 		}

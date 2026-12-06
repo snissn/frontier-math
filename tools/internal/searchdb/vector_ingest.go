@@ -142,6 +142,8 @@ func IngestPotionVectors(workDir, vocabBinPath, docsBinPath, modelName string) (
 	recSize := 4 + dims
 	chunkBuf := make([]byte, 0, vecChunkSize*recSize)
 	recBuf := make([]byte, recSize)
+	docIDs := make([]uint32, 0, dcount)
+	allVecs := make([]int8, 0, dcount*dims)
 	var chunkID uint32
 	flushChunk := func() error {
 		if len(chunkBuf) == 0 {
@@ -165,6 +167,10 @@ func IngestPotionVectors(workDir, vocabBinPath, docsBinPath, modelName string) (
 			_ = df.Close()
 			_ = batch.Close()
 			return nil, fmt.Errorf("read doc vec %d: %w", i, err)
+		}
+		docIDs = append(docIDs, binary.LittleEndian.Uint32(recBuf[0:4]))
+		for d := 0; d < dims; d++ {
+			allVecs = append(allVecs, int8(recBuf[4+d]))
 		}
 		chunkBuf = append(chunkBuf, recBuf...)
 		if len(chunkBuf) >= vecChunkSize*recSize {
@@ -203,6 +209,10 @@ func IngestPotionVectors(workDir, vocabBinPath, docsBinPath, modelName string) (
 	}
 	if err := batch.Close(); err != nil {
 		return nil, err
+	}
+	// 3. Build and persist SQ4 HNSW index (vec:hnsw:meta, vec:hnsw:upper, vec:hnsw:blk:*).
+	if _, err := writeHNSWToDB(db, docIDs, allVecs, dims, vecChunkSize); err != nil {
+		return nil, fmt.Errorf("build/persist hnsw: %w", err)
 	}
 	if err := db.Checkpoint(); err != nil {
 		return nil, fmt.Errorf("checkpoint after vector ingest: %w", err)
