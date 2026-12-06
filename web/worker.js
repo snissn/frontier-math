@@ -9,6 +9,9 @@ const MARKER_PATH = "/db/.pack-sha256";
 const META_MARKER_PATH = "/db/.meta-sha256";
 const RANGE_CACHE_DIR = "treedb-range-cache-v1";
 const DEFAULT_BLOCK_SIZE = 131072; // 128 KiB
+const MAX_COALESCED_BLOCKS = 8; // Up to 1 MiB (8 * 128 KiB) per coalesced HTTP 206 Range fetch
+const MAX_COALESCED_BYTES = 1024 * 1024;
+const MAX_CONCURRENT_RANGE_FETCHES = 16;
 const RECENT_WINDOW_MS = 3000;
 const RECENT_RING_MAX = 64;
 const STATUS_PUSH_INTERVAL_MS = 120;
@@ -30,6 +33,9 @@ let rangeCacheDirHandle = null;
 let rangeSegments = []; // [{ path, url, size, blocks, sha256, slug, cacheHandle, bitsHandle, bitmap, lastAccess, recentRing, generation }]
 let rangeSegmentByPath = new Map();
 const inFlightBlocks = new Map();
+const pendingSegmentBatches = new Map(); // slug -> { seg, entries: Map<blockIdx, { resolve, reject }> }
+let activeRangeFetches = 0;
+const rangeFetchQueue = [];
 let cachedIndexBytes = 0;
 let cachedIndexDbBytes = 0;
 let rangeStats = { hits: 0, misses: 0, netBytes: 0 };
@@ -780,6 +786,17 @@ function pushCacheStatus(immediate = false) {
 }
 
 function closeRangeCacheHandles() {
+    const closeErr = makeCodedError("WORKER_ERROR", "Range cache closed while request was pending");
+    for (const batch of pendingSegmentBatches.values()) {
+        for (const entry of batch.entries.values()) {
+            entry.reject(closeErr);
+        }
+    }
+    pendingSegmentBatches.clear();
+    while (rangeFetchQueue.length > 0) {
+        const queued = rangeFetchQueue.shift();
+        if (queued?.cancel) queued.cancel(closeErr);
+    }
     for (const seg of rangeSegments) {
         try { seg.cacheHandle?.close(); } catch (_) {}
         try { seg.bitsHandle?.close(); } catch (_) {}
@@ -934,45 +951,61 @@ function findRemoteSegment(segPath) {
     return null;
 }
 
-async function readOrFetchBlock(seg, blockIdx) {
+function readBlockFromCache(seg, blockIdx) {
     const blockOffset = blockIdx * rangeBlockSize;
     const expectedLen = blockByteLength(seg, blockIdx);
-    if (expectedLen <= 0) return new Uint8Array(0);
+    const t0 = performance.now();
+    const buf = new Uint8Array(expectedLen);
+    syncReadFull(seg.cacheHandle, buf, blockOffset);
+    const ms = performance.now() - t0;
+    const now = Date.now();
+    rangeStats.hits++;
+    queryTelemetry.hits++;
+    recordRecentBlock(seg, blockIdx, now);
+    postMessage({
+        type: "range_event",
+        ts: now,
+        seg: seg.path,
+        block: blockIdx,
+        offset: blockOffset,
+        bytes: expectedLen,
+        hit: true,
+        ms
+    });
+    pushCacheStatus(false);
+    return buf;
+}
 
-    if (isBitSet(seg.bitmap, blockIdx)) {
-        const t0 = performance.now();
-        const buf = new Uint8Array(expectedLen);
-        syncReadFull(seg.cacheHandle, buf, blockOffset);
-        const ms = performance.now() - t0;
-        const now = Date.now();
-        rangeStats.hits++;
-        queryTelemetry.hits++;
-        recordRecentBlock(seg, blockIdx, now);
-        postMessage({
-            type: "range_event",
-            ts: now,
-            seg: seg.path,
-            block: blockIdx,
-            offset: blockOffset,
-            bytes: expectedLen,
-            hit: true,
-            ms
-        });
-        pushCacheStatus(false);
-        return buf;
+function scheduleRangeFetch(fn, onCancel) {
+    const run = () => {
+        activeRangeFetches++;
+        Promise.resolve()
+            .then(fn)
+            .finally(() => {
+                activeRangeFetches--;
+                while (rangeFetchQueue.length > 0 && activeRangeFetches < MAX_CONCURRENT_RANGE_FETCHES) {
+                    const next = rangeFetchQueue.shift();
+                    next.run();
+                }
+            });
+    };
+    if (activeRangeFetches < MAX_CONCURRENT_RANGE_FETCHES) {
+        run();
+    } else {
+        rangeFetchQueue.push({ run, cancel: onCancel });
     }
+}
 
-    const inflightKey = `${seg.slug}:${blockIdx}`;
-    const existing = inFlightBlocks.get(inflightKey);
-    if (existing) {
-        return existing;
-    }
-
+async function fetchBlockSpan(seg, span, entries) {
     const genAtStart = seg.generation;
-    const promise = (async () => {
-        const t0 = performance.now();
-        const start = blockOffset;
-        const end = blockOffset + expectedLen - 1;
+    const t0 = performance.now();
+    const start = span.startBlock * rangeBlockSize;
+    const lastBlockLen = blockByteLength(seg, span.endBlock);
+    const spanEndOffset = span.endBlock * rangeBlockSize + lastBlockLen;
+    const expectedSpanLen = spanEndOffset - start;
+    const end = spanEndOffset - 1;
+
+    try {
         const resp = await fetch(seg.url, {
             headers: { Range: `bytes=${start}-${end}` }
         });
@@ -980,7 +1013,7 @@ async function readOrFetchBlock(seg, blockIdx) {
         if (resp.status === 416 || resp.status === 404) {
             throw makeCodedError("STALE_INDEX", `HTTP ${resp.status} fetching range bytes=${start}-${end} of ${seg.path} (remote index updated)`);
         }
-        let blockData;
+        let spanData;
         if (resp.status === 206) {
             const cr = resp.headers.get("Content-Range") || "";
             const totalMatch = /\/(\d+)\s*$/.exec(cr);
@@ -997,57 +1030,151 @@ async function readOrFetchBlock(seg, blockIdx) {
                 seg.etag = respEtag;
             }
             const arr = new Uint8Array(await resp.arrayBuffer());
-            if (arr.byteLength < expectedLen) {
-                throw makeCodedError("STALE_INDEX", `Short HTTP 206 read for ${seg.path} block #${blockIdx} (${arr.byteLength}/${expectedLen} B)`);
+            if (arr.byteLength < expectedSpanLen) {
+                throw makeCodedError("STALE_INDEX", `Short HTTP 206 read for ${seg.path} blocks #${span.startBlock}..#${span.endBlock} (${arr.byteLength}/${expectedSpanLen} B)`);
             }
-            blockData = arr.byteLength === expectedLen ? arr : arr.subarray(0, expectedLen);
+            spanData = arr.byteLength === expectedSpanLen ? arr : arr.subarray(0, expectedSpanLen);
         } else if (resp.status === 200) {
             const full = new Uint8Array(await resp.arrayBuffer());
             if (seg.size > 0 && full.byteLength !== seg.size) {
                 throw makeCodedError("STALE_INDEX", `Remote segment ${seg.path} size changed (${full.byteLength} != ${seg.size})`);
             }
-            if (full.byteLength < start + expectedLen) {
-                throw makeCodedError("STALE_INDEX", `Short HTTP 200 read for ${seg.path} block #${blockIdx}`);
+            if (full.byteLength < start + expectedSpanLen) {
+                throw makeCodedError("STALE_INDEX", `Short HTTP 200 read for ${seg.path} blocks #${span.startBlock}..#${span.endBlock}`);
             }
-            blockData = full.subarray(start, start + expectedLen);
+            spanData = full.subarray(start, start + expectedSpanLen);
         } else {
             throw makeCodedError("NETWORK_ERROR", `HTTP ${resp.status} fetching range bytes=${start}-${end} of ${seg.path}`);
         }
 
         const now = Date.now();
         if (seg.generation === genAtStart && seg.cacheHandle && seg.bitsHandle) {
-            syncWriteFull(seg.cacheHandle, blockData, blockOffset);
+            syncWriteFull(seg.cacheHandle, spanData, start);
             seg.cacheHandle.flush();
-            setBit(seg.bitmap, blockIdx);
-            const byteIdx = blockIdx >> 3;
-            syncWriteFull(seg.bitsHandle, seg.bitmap.subarray(byteIdx, byteIdx + 1), byteIdx);
-            seg.bitsHandle.flush();
-            recordRecentBlock(seg, blockIdx, now);
+            let minByteIdx = Infinity;
+            let maxByteIdx = -1;
+            for (const b of span.blocks) {
+                setBit(seg.bitmap, b);
+                const byteIdx = b >> 3;
+                if (byteIdx < minByteIdx) minByteIdx = byteIdx;
+                if (byteIdx > maxByteIdx) maxByteIdx = byteIdx;
+                recordRecentBlock(seg, b, now);
+            }
+            if (maxByteIdx >= minByteIdx) {
+                syncWriteFull(seg.bitsHandle, seg.bitmap.subarray(minByteIdx, maxByteIdx + 1), minByteIdx);
+                seg.bitsHandle.flush();
+            }
         }
 
         const ms = performance.now() - t0;
-        rangeStats.misses++;
-        rangeStats.netBytes += expectedLen;
-        queryTelemetry.misses++;
-        queryTelemetry.netBytes += expectedLen;
-        postMessage({
-            type: "range_event",
-            ts: now,
-            seg: seg.path,
-            block: blockIdx,
-            offset: blockOffset,
-            bytes: expectedLen,
-            hit: false,
-            ms
-        });
+        for (const b of span.blocks) {
+            const relOff = (b - span.startBlock) * rangeBlockSize;
+            const expectedLen = blockByteLength(seg, b);
+            const blockOffset = b * rangeBlockSize;
+            const blockData = spanData.subarray(relOff, relOff + expectedLen);
+            rangeStats.misses++;
+            rangeStats.netBytes += expectedLen;
+            queryTelemetry.misses++;
+            queryTelemetry.netBytes += expectedLen;
+            postMessage({
+                type: "range_event",
+                ts: now,
+                seg: seg.path,
+                block: b,
+                offset: blockOffset,
+                bytes: expectedLen,
+                hit: false,
+                ms
+            });
+            entries.get(b).resolve(blockData);
+        }
         pushCacheStatus(false);
-        return blockData;
-    })().finally(() => {
+    } catch (err) {
+        for (const b of span.blocks) {
+            entries.get(b).reject(err);
+        }
+    }
+}
+
+function flushSegmentBatch(slug) {
+    const batch = pendingSegmentBatches.get(slug);
+    if (!batch) return;
+    pendingSegmentBatches.delete(slug);
+
+    const { seg, entries } = batch;
+    const sortedBlocks = Array.from(entries.keys()).sort((a, b) => a - b);
+    const missingBlocks = [];
+
+    for (const b of sortedBlocks) {
+        if (isBitSet(seg.bitmap, b)) {
+            try {
+                entries.get(b).resolve(readBlockFromCache(seg, b));
+            } catch (err) {
+                entries.get(b).reject(err);
+            }
+        } else {
+            missingBlocks.push(b);
+        }
+    }
+
+    if (missingBlocks.length === 0) return;
+
+    const maxSpanBlocks = Math.max(1, Math.min(MAX_COALESCED_BLOCKS, Math.floor(MAX_COALESCED_BYTES / rangeBlockSize)));
+    const spans = [];
+    for (const b of missingBlocks) {
+        const prev = spans.length > 0 ? spans[spans.length - 1] : null;
+        if (prev && b === prev.endBlock + 1 && (prev.endBlock - prev.startBlock + 1) < maxSpanBlocks) {
+            prev.endBlock = b;
+            prev.blocks.push(b);
+        } else {
+            spans.push({ startBlock: b, endBlock: b, blocks: [b] });
+        }
+    }
+
+    for (const span of spans) {
+        scheduleRangeFetch(
+            () => fetchBlockSpan(seg, span, entries),
+            err => {
+                for (const b of span.blocks) {
+                    entries.get(b).reject(err);
+                }
+            }
+        );
+    }
+}
+
+async function readOrFetchBlock(seg, blockIdx) {
+    const expectedLen = blockByteLength(seg, blockIdx);
+    if (expectedLen <= 0) return new Uint8Array(0);
+
+    if (isBitSet(seg.bitmap, blockIdx)) {
+        return readBlockFromCache(seg, blockIdx);
+    }
+
+    const inflightKey = `${seg.slug}:${blockIdx}`;
+    const existing = inFlightBlocks.get(inflightKey);
+    if (existing) {
+        return existing;
+    }
+
+    let resolveBlock, rejectBlock;
+    const promise = new Promise((resolve, reject) => {
+        resolveBlock = resolve;
+        rejectBlock = reject;
+    });
+    const tracked = promise.finally(() => {
         inFlightBlocks.delete(inflightKey);
     });
+    inFlightBlocks.set(inflightKey, tracked);
 
-    inFlightBlocks.set(inflightKey, promise);
-    return promise;
+    let batch = pendingSegmentBatches.get(seg.slug);
+    if (!batch) {
+        batch = { seg, entries: new Map() };
+        pendingSegmentBatches.set(seg.slug, batch);
+        queueMicrotask(() => flushSegmentBatch(seg.slug));
+    }
+    batch.entries.set(blockIdx, { resolve: resolveBlock, reject: rejectBlock });
+    return tracked;
 }
 
 function readRemoteRange(segPath, offset, length, callback) {

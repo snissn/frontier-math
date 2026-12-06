@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -11,9 +12,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/snissn/gomap/TreeDB/iterator"
 	"github.com/snissn/gomap/TreeDB/readonly"
 )
 
@@ -1266,5 +1270,276 @@ end HaymanWu.Main
 		if _, present := idByShort[excluded]; present {
 			t.Fatalf("expected disconnected def %q to be excluded from Graph.Nodes, got nodes=%+v", excluded, paperDetail.Graph.Nodes)
 		}
+	}
+}
+
+type mockReadStore struct {
+	data        map[string][]byte
+	errKey      string
+	delay       time.Duration
+	inFlight    atomic.Int64
+	maxInFlight atomic.Int64
+}
+
+func (m *mockReadStore) Get(key []byte) ([]byte, error) {
+	cur := m.inFlight.Add(1)
+	for {
+		prev := m.maxInFlight.Load()
+		if cur <= prev || m.maxInFlight.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	defer m.inFlight.Add(-1)
+	if m.delay > 0 {
+		time.Sleep(m.delay)
+	}
+	k := string(key)
+	if m.errKey != "" && k == m.errKey {
+		return nil, errors.New("injected get error")
+	}
+	v, ok := m.data[k]
+	if !ok {
+		return nil, nil
+	}
+	out := make([]byte, len(v))
+	copy(out, v)
+	return out, nil
+}
+
+func (m *mockReadStore) Iterator(_, _ []byte) (iterator.Iterator, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (m *mockReadStore) Close() error { return nil }
+
+func TestEngineGetMany_ConcurrencyOrderingMissingAndError(t *testing.T) {
+	store := &mockReadStore{
+		data:  make(map[string][]byte, 32),
+		delay: 5 * time.Millisecond,
+	}
+	keys := make([][]byte, 40)
+	for i := 0; i < 40; i++ {
+		k := fmt.Sprintf("k:%02d", i)
+		keys[i] = []byte(k)
+		if i%5 != 0 { // Leave every 5th key missing.
+			store.data[k] = []byte(fmt.Sprintf("val:%02d", i))
+		}
+	}
+
+	eng := &Engine{db: store}
+
+	// Empty keys fast path.
+	if vals, err := eng.getMany(nil, 8); err != nil || len(vals) != 0 {
+		t.Fatalf("getMany(nil): vals=%v err=%v", vals, err)
+	}
+
+	// Single key fast path.
+	single, err := eng.getMany(keys[1:2], 8)
+	if err != nil || len(single) != 1 || string(single[0]) != "val:01" {
+		t.Fatalf("getMany(single): vals=%q err=%v", single, err)
+	}
+
+	// Concurrent multi-key fetch preserving order and nil missing entries.
+	vals, err := eng.getMany(keys, 8)
+	if err != nil {
+		t.Fatalf("getMany(40): %v", err)
+	}
+	if len(vals) != len(keys) {
+		t.Fatalf("expected %d values, got %d", len(keys), len(vals))
+	}
+	for i := range keys {
+		if i%5 == 0 {
+			if vals[i] != nil {
+				t.Fatalf("key %d expected nil, got %q", i, vals[i])
+			}
+			continue
+		}
+		want := fmt.Sprintf("val:%02d", i)
+		if string(vals[i]) != want {
+			t.Fatalf("key %d: got %q, want %q", i, vals[i], want)
+		}
+	}
+	if peak := store.maxInFlight.Load(); peak < 2 {
+		t.Fatalf("expected concurrent getMany execution (peak in-flight >= 2), got %d", peak)
+	}
+
+	// Error propagation.
+	errStore := &mockReadStore{
+		data:   store.data,
+		errKey: "k:17",
+		delay:  time.Millisecond,
+	}
+	errEng := &Engine{db: errStore}
+	if _, err := errEng.getMany(keys, 8); err == nil {
+		t.Fatal("expected error from getMany when underlying Get fails")
+	}
+}
+
+func TestFacetsBundle_EncodeDecodeRoundTripAndCorrupt(t *testing.T) {
+	orig := &FacetsBundle{
+		Labs: map[string][]uint32{
+			"Google DeepMind": {1, 2, 5, 100},
+			"OpenAI":          {3, 4},
+		},
+		Areas: map[string][]uint32{
+			"Algebra":  {1, 3, 5},
+			"Topology": {2, 4, 100},
+		},
+		Kinds: map[string][]uint32{
+			"theorem":     {1, 4},
+			"megatheorem": {5},
+			"structure":   {2, 3, 100},
+		},
+		Mega:       []uint32{5},
+		Carrier:    []uint32{2, 3, 100},
+		Correction: []uint32{1, 100},
+	}
+
+	encoded := EncodeFacetsBundle(orig)
+	decoded, err := DecodeFacetsBundle(encoded)
+	if err != nil {
+		t.Fatalf("DecodeFacetsBundle: %v", err)
+	}
+	if !reflect.DeepEqual(decoded, orig) {
+		t.Fatalf("round-trip mismatch:\ngot:  %+v\nwant: %+v", decoded, orig)
+	}
+
+	// Nil / empty bundle round-trip.
+	emptyDec, err := DecodeFacetsBundle(EncodeFacetsBundle(nil))
+	if err != nil {
+		t.Fatalf("DecodeFacetsBundle(nil): %v", err)
+	}
+	if len(emptyDec.Labs) != 0 || len(emptyDec.Areas) != 0 || len(emptyDec.Kinds) != 0 ||
+		len(emptyDec.Mega) != 0 || len(emptyDec.Carrier) != 0 || len(emptyDec.Correction) != 0 {
+		t.Fatalf("expected empty decoded bundle, got %+v", emptyDec)
+	}
+
+	// Corrupt payloads must fail cleanly.
+	for _, bad := range [][]byte{
+		nil,
+		[]byte("BAD1"),
+		encoded[:len(encoded)-1],
+		append(append([]byte(nil), encoded...), 0x00),
+	} {
+		if _, err := DecodeFacetsBundle(bad); err == nil {
+			t.Fatalf("expected error decoding corrupt bundle %x", bad)
+		}
+	}
+}
+
+func TestEnsureFacets_BundleVsLegacyFallbackParity(t *testing.T) {
+	repo := createSampleRepo(t)
+	workDir := filepath.Join(t.TempDir(), "work")
+
+	if _, err := BuildIndex(BuildOptions{
+		RepoDir:   repo,
+		WorkDir:   workDir,
+		CommitSHA: "paritytest",
+		Workers:   2,
+	}); err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+
+	queries := []SearchQuery{
+		{Limit: 10},
+		{Q: "drinfeld", Limit: 10},
+		{Area: "Algebra", Limit: 10},
+		{Area: "Topology", CarriersOnly: true, Limit: 10},
+		{MegaOnly: true, Limit: 10},
+		{Kind: "theorem", Limit: 10},
+	}
+
+	// 1. Run against freshly built index (with meta:facets bundle).
+	engBundled, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine (bundled): %v", err)
+	}
+	rawBundle, err := engBundled.db.Get(KeyFacetsBundle)
+	if err != nil || len(rawBundle) == 0 {
+		_ = engBundled.Close()
+		t.Fatalf("expected meta:facets to be written by BuildIndex, err=%v len=%d", err, len(rawBundle))
+	}
+	bundledResults := make([]SearchResult, len(queries))
+	for i, q := range queries {
+		res, err := engBundled.Search(q)
+		if err != nil {
+			_ = engBundled.Close()
+			t.Fatalf("bundled Search(%+v): %v", q, err)
+		}
+		res.ElapsedMs = 0
+		bundledResults[i] = res
+	}
+	bundledLabs := engBundled.labLists
+	bundledAreas := engBundled.areaLists
+	bundledKinds := engBundled.kindLists
+	bundledMega := engBundled.megaList
+	bundledCarrier := engBundled.carrierList
+	bundledCorr := engBundled.correctionList
+	_ = engBundled.Close()
+
+	// 2. Delete meta:facets from the DB to simulate an older pack.
+	rwDB, err := OpenForBuild(workDir)
+	if err != nil {
+		t.Fatalf("OpenForBuild: %v", err)
+	}
+	if err := rwDB.Delete(KeyFacetsBundle); err != nil {
+		_ = rwDB.Close()
+		t.Fatalf("Delete(meta:facets): %v", err)
+	}
+	if err := rwDB.Checkpoint(); err != nil {
+		_ = rwDB.Close()
+		t.Fatalf("Checkpoint after delete: %v", err)
+	}
+	if err := rwDB.Close(); err != nil {
+		t.Fatalf("Close after delete: %v", err)
+	}
+
+	// 3. Reopen and verify legacy fallback produces identical facets & search results.
+	engLegacy, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine (legacy): %v", err)
+	}
+	defer func() { _ = engLegacy.Close() }()
+
+	if raw, err := engLegacy.db.Get(KeyFacetsBundle); err != nil || len(raw) != 0 {
+		t.Fatalf("expected meta:facets to be absent, err=%v len=%d", err, len(raw))
+	}
+
+	// Also exercise concurrent Search calls to verify race safety during lazy init.
+	var wg sync.WaitGroup
+	errCh := make(chan error, len(queries))
+	legacyResults := make([]SearchResult, len(queries))
+	for i, q := range queries {
+		wg.Add(1)
+		go func(idx int, sq SearchQuery) {
+			defer wg.Done()
+			res, err := engLegacy.Search(sq)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			res.ElapsedMs = 0
+			legacyResults[idx] = res
+		}(i, q)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("legacy Search error: %v", err)
+	}
+
+	for i, q := range queries {
+		if !reflect.DeepEqual(legacyResults[i], bundledResults[i]) {
+			t.Fatalf("query %d (%+v) mismatch between bundled and legacy:\nlegacy:  %+v\nbundled: %+v",
+				i, q, legacyResults[i], bundledResults[i])
+		}
+	}
+	if !reflect.DeepEqual(engLegacy.labLists, bundledLabs) ||
+		!reflect.DeepEqual(engLegacy.areaLists, bundledAreas) ||
+		!reflect.DeepEqual(engLegacy.kindLists, bundledKinds) ||
+		!reflect.DeepEqual(engLegacy.megaList, bundledMega) ||
+		!reflect.DeepEqual(engLegacy.carrierList, bundledCarrier) ||
+		!reflect.DeepEqual(engLegacy.correctionList, bundledCorr) {
+		t.Fatalf("internal facet posting lists mismatch between bundled and legacy")
 	}
 }
