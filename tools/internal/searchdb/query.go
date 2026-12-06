@@ -34,17 +34,20 @@ type Engine struct {
 	db       ReadStore
 	manifest Manifest
 
-	mu           sync.RWMutex
-	facetsLoaded bool
-	labLists     map[string][]uint32
-	areaLists    map[string][]uint32
-	kindLists    map[string][]uint32
-	megaList     []uint32
-	carrierList  []uint32
-	megaSet      map[uint32]struct{}
-	carrierSet   map[uint32]struct{}
-	modRefsCache map[string][]leanparse.Ref
-	atlas        *AtlasData
+	mu              sync.RWMutex
+	facetsLoaded    bool
+	labLists        map[string][]uint32
+	areaLists       map[string][]uint32
+	kindLists       map[string][]uint32
+	megaList        []uint32
+	carrierList     []uint32
+	correctionList  []uint32
+	megaSet         map[uint32]struct{}
+	carrierSet      map[uint32]struct{}
+	modRefsCache    map[string][]leanparse.Ref
+	atlas           *AtlasData
+	authorsCache    []AuthorSummary
+	authorsLoaded   bool
 
 	vecChecked bool
 	vecMeta    *VectorMeta
@@ -174,6 +177,11 @@ func (e *Engine) ensureFacets() error {
 	for _, id := range carrier {
 		e.carrierSet[id] = struct{}{}
 	}
+	corr, err := e.loadPostings(KeyCorrectionAll)
+	if err != nil {
+		return err
+	}
+	e.correctionList = corr
 	e.facetsLoaded = true
 	return nil
 }
@@ -247,7 +255,7 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 	}
 
 	terms := TokenizeQuery(q.Q)
-	var labFilter, areaFilter, subareaFilter, kindFilter, megaFilter, carrierFilter []uint32
+	var labFilter, repoFilter, areaFilter, subareaFilter, kindFilter, megaFilter, carrierFilter, correctionFilter []uint32
 
 	// Collect filter posting lists separately so facet histograms can be computed
 	// disjunctively (excluding each facet's own active filter).
@@ -257,6 +265,16 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 			return emptyResult(start), nil
 		}
 		labFilter = ids
+	}
+	if q.Repo != "" {
+		ids, err := e.loadPostings(KeyRepo(q.Repo))
+		if err != nil {
+			return SearchResult{}, err
+		}
+		if len(ids) == 0 {
+			return emptyResult(start), nil
+		}
+		repoFilter = ids
 	}
 	if q.Area != "" {
 		ids := e.areaLists[q.Area]
@@ -294,6 +312,12 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 		}
 		carrierFilter = e.carrierList
 	}
+	if q.CorrectionsOnly {
+		if len(e.correctionList) == 0 {
+			return emptyResult(start), nil
+		}
+		correctionFilter = e.correctionList
+	}
 
 	// Collect term posting lists (with bounded prefix expansion on the last term).
 	var exactLastSet map[uint32]struct{}
@@ -328,9 +352,12 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 	}
 
 	buildLists := func(includeLab, includeArea, includeKind, includeMega, includeCarrier bool) [][]uint32 {
-		out := make([][]uint32, 0, len(termLists)+6)
+		out := make([][]uint32, 0, len(termLists)+8)
 		if includeLab && labFilter != nil {
 			out = append(out, labFilter)
+		}
+		if repoFilter != nil {
+			out = append(out, repoFilter)
 		}
 		if includeArea && areaFilter != nil {
 			out = append(out, areaFilter)
@@ -346,6 +373,9 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 		}
 		if includeCarrier && carrierFilter != nil {
 			out = append(out, carrierFilter)
+		}
+		if correctionFilter != nil {
+			out = append(out, correctionFilter)
 		}
 		out = append(out, termLists...)
 		return out
@@ -422,6 +452,12 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 		filterOnlyLists := make([][]uint32, 0, 5)
 		if labFilter != nil {
 			filterOnlyLists = append(filterOnlyLists, labFilter)
+		}
+		if repoFilter != nil {
+			filterOnlyLists = append(filterOnlyLists, repoFilter)
+		}
+		if correctionFilter != nil {
+			filterOnlyLists = append(filterOnlyLists, correctionFilter)
 		}
 		if areaFilter != nil {
 			filterOnlyLists = append(filterOnlyLists, areaFilter)
@@ -1182,6 +1218,103 @@ func (e *Engine) RandomMega(area string, seed uint64) (*RandomMegaResult, error)
 		Decl:       decl,
 		TotalMegas: len(pool),
 		ElapsedMS:  elapsedMs(start),
+	}, nil
+}
+
+// Authors returns the first-class extracted Authors directory sorted by paper count,
+// optionally filtered by a case-insensitive substring query.
+func (e *Engine) Authors(query string, limit, offset int) (*AuthorsDirectoryResult, error) {
+	start := time.Now()
+	if limit <= 0 {
+		limit = 60
+	}
+	if limit > 250 {
+		limit = 250
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	e.mu.RLock()
+	loaded := e.authorsLoaded
+	cached := e.authorsCache
+	e.mu.RUnlock()
+
+	if !loaded {
+		raw, err := e.db.Get(KeyAuthorsDirectory)
+		if err != nil {
+			return nil, fmt.Errorf("read meta:authors: %w", err)
+		}
+		var dir []AuthorSummary
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &dir); err != nil {
+				return nil, fmt.Errorf("parse meta:authors: %w", err)
+			}
+		}
+		e.mu.Lock()
+		e.authorsCache = dir
+		e.authorsLoaded = true
+		cached = dir
+		e.mu.Unlock()
+	}
+
+	q := strings.ToLower(strings.TrimSpace(query))
+	var matched []AuthorSummary
+	if q == "" {
+		matched = cached
+	} else {
+		matched = make([]AuthorSummary, 0, 64)
+		for _, a := range cached {
+			if strings.Contains(a.Norm, q) {
+				matched = append(matched, a)
+				continue
+			}
+			for _, area := range a.TopAreas {
+				if strings.Contains(strings.ToLower(area), q) {
+					matched = append(matched, a)
+					break
+				}
+			}
+		}
+	}
+	total := len(matched)
+	if offset >= total {
+		return &AuthorsDirectoryResult{
+			Authors:   []AuthorSummary{},
+			Total:     total,
+			ElapsedMS: elapsedMs(start),
+		}, nil
+	}
+	end := min(total, offset+limit)
+	out := make([]AuthorSummary, end-offset)
+	copy(out, matched[offset:end])
+	return &AuthorsDirectoryResult{
+		Authors:   out,
+		Total:     total,
+		ElapsedMS: elapsedMs(start),
+	}, nil
+}
+
+// AuthorDetail loads a first-class author's full profile, papers, and co-author collaboration graph.
+func (e *Engine) AuthorDetail(norm string) (*AuthorDetailResult, error) {
+	start := time.Now()
+	key := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(norm))), " ")
+	if key == "" {
+		return nil, errors.New("author norm is required")
+	}
+	raw, err := e.db.Get(KeyAuthorDetail(key))
+	if err != nil {
+		return nil, fmt.Errorf("read author %q: %w", key, err)
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("author %q not found", key)
+	}
+	var detail AuthorDetail
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		return nil, fmt.Errorf("parse author %q: %w", key, err)
+	}
+	return &AuthorDetailResult{
+		Author:    detail,
+		ElapsedMS: elapsedMs(start),
 	}, nil
 }
 

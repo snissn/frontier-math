@@ -67,21 +67,24 @@ const (
 )
 
 type paperAccum struct {
-	id           string
-	title        string
-	authors      string
-	year         int
-	doi          string
-	url          string
-	decls        []uint32
-	extraMegas   []uint32
-	totalDecls   int
-	megatheorems int
-	areaCounts   map[string]int
-	subareas     []string
-	subareaSet   map[string]struct{}
-	modules      []string
-	moduleSet    map[string]struct{}
+	id             string
+	title          string
+	authors        string
+	year           int
+	doi            string
+	url            string
+	repo           string
+	hasCorrection  bool
+	correctionNote string
+	decls          []uint32
+	extraMegas     []uint32
+	totalDecls     int
+	megatheorems   int
+	areaCounts     map[string]int
+	subareas       []string
+	subareaSet     map[string]struct{}
+	modules        []string
+	moduleSet      map[string]struct{}
 }
 
 func (p *paperAccum) primaryArea() string {
@@ -130,17 +133,20 @@ func (p *paperAccum) summary(areaOverride string, declsOverride, megasOverride i
 		sort.Strings(modules)
 	}
 	return PaperSummary{
-		ID:           p.id,
-		Title:        title,
-		Authors:      p.authors,
-		Year:         p.year,
-		DOI:          p.doi,
-		URL:          p.url,
-		Area:         area,
-		Subareas:     subareas,
-		Modules:      modules,
-		Decls:        decls,
-		Megatheorems: megas,
+		ID:             p.id,
+		Title:          title,
+		Authors:        p.authors,
+		Year:           p.year,
+		DOI:            p.doi,
+		URL:            p.url,
+		Area:           area,
+		Subareas:       subareas,
+		Modules:        modules,
+		Decls:          decls,
+		Megatheorems:   megas,
+		HasCorrection:  p.hasCorrection,
+		CorrectionNote: p.correctionNote,
+		Repo:           p.repo,
 	}
 }
 
@@ -306,6 +312,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 	}
 	var extraDecls []extraDeclTask
 	repoSummaries := make([]RepoSummary, len(sources))
+	eraPapersBySrc := make([]map[string]*leanparse.EraPaperMeta, len(sources))
 
 	walkLeanFiles := func(srcIdx int, rootDir, repoRoot string) error {
 		return filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, walkErr error) error {
@@ -395,6 +402,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 				return nil, fmt.Errorf("walk %s: %w", src.Repo, err)
 			}
 		case "deepmind-era-papers":
+			eraMap := make(map[string]*leanparse.EraPaperMeta, 256)
 			for _, bucket := range []string{"arxiv", "journals", "other"} {
 				bDir := filepath.Join(src.Dir, bucket)
 				entries, err := os.ReadDir(bDir)
@@ -406,12 +414,17 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 						continue
 					}
 					pDir := filepath.Join(bDir, e.Name())
-					if d := leanparse.ParseProjectReadme(pDir, filepath.Join(bucket, e.Name()), src.Repo, branch, src.Lab, e.Name(), ""); d != nil {
+					relPref := bucket + "/" + e.Name()
+					if d, meta := leanparse.ParseEraPaperDir(pDir, relPref, src.Repo, branch, src.Lab, e.Name()); d != nil {
 						extraDecls = append(extraDecls, extraDeclTask{srcIdx: i, decl: *d})
 						repoSummaries[i].Manuscripts++
+						if meta != nil {
+							eraMap[relPref] = meta
+						}
 					}
 				}
 			}
+			eraPapersBySrc[i] = eraMap
 			if err := walkLeanFiles(i, src.Dir, src.Dir); err != nil {
 				return nil, fmt.Errorf("walk %s: %w", src.Repo, err)
 			}
@@ -454,12 +467,14 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 
 	tokPostings := make(map[string][]uint32, 16384)
 	labPostings := make(map[string][]uint32, 8)
+	repoPostings := make(map[string][]uint32, len(sources))
 	areaPostings := make(map[string][]uint32, 64)
 	subareaPostings := make(map[string][]uint32, 1024)
 	kindPostings := make(map[string][]uint32, 16)
 	modPostings := make(map[string][]uint32, len(tasks))
 	var megaPostings []uint32
 	var carrierPostings []uint32
+	var correctionPostings []uint32
 
 	areaFiles := make(map[string]int, 64)
 	areaMegaCount := make(map[string]int, 64)
@@ -634,6 +649,13 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 				return nil, fmt.Errorf("parse %s: %w", r.relPath, r.err)
 			}
 			src := sources[r.srcIdx]
+			var fileEraMeta *leanparse.EraPaperMeta
+			if em := eraPapersBySrc[r.srcIdx]; len(em) > 0 {
+				parts := strings.Split(filepath.ToSlash(r.relPath), "/")
+				if len(parts) >= 2 {
+					fileEraMeta = em[parts[0]+"/"+parts[1]]
+				}
+			}
 			modDeclIdx := 0
 			var modRefs []leanparse.Ref
 			modRefsChecked := false
@@ -673,26 +695,54 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 
 				nextID++
 				repoSummaries[r.srcIdx].Decls++
+				area := d.Area
+				subarea := d.Subarea
+				refs := d.Refs
+				hasCorr := d.HasCorrection
+				corrNote := d.CorrectionNote
+				if fileEraMeta != nil {
+					if fileEraMeta.Area != "" {
+						area = fileEraMeta.Area
+					}
+					if fileEraMeta.Subarea != "" {
+						subarea = fileEraMeta.Subarea
+					}
+					if len(refs) == 0 {
+						refs = []leanparse.Ref{fileEraMeta.Ref}
+					}
+					if fileEraMeta.HasCorrection {
+						hasCorr = true
+						corrNote = fileEraMeta.CorrectionNote
+					}
+				}
 				rec := DeclRecord{
-					ID:      nextID,
-					Name:    d.Name,
-					Short:   d.Short,
-					Kind:    d.Kind,
-					Area:    d.Area,
-					Subarea: d.Subarea,
-					Module:  d.Module,
-					File:    d.File,
-					Line:    d.Line,
-					Sig:     d.Sig,
-					Doc:     d.Doc,
-					Mega:    d.Mega,
-					Lab:     d.Lab,
-					Repo:    d.Repo,
-					URL:     d.URL,
-					Refs:    d.Refs,
+					ID:             nextID,
+					Name:           d.Name,
+					Short:          d.Short,
+					Kind:           d.Kind,
+					Area:           area,
+					Subarea:        subarea,
+					Module:         d.Module,
+					File:           d.File,
+					Line:           d.Line,
+					Sig:            d.Sig,
+					Doc:            d.Doc,
+					Mega:           d.Mega,
+					HasCorrection:  hasCorr,
+					CorrectionNote: corrNote,
+					Lab:            d.Lab,
+					Repo:           d.Repo,
+					URL:            d.URL,
+					Refs:           refs,
 				}
 				if rec.Lab != "" {
 					labPostings[rec.Lab] = append(labPostings[rec.Lab], nextID)
+				}
+				if rec.Repo != "" {
+					repoPostings[rec.Repo] = append(repoPostings[rec.Repo], nextID)
+				}
+				if rec.HasCorrection {
+					correctionPostings = append(correctionPostings, nextID)
 				}
 				emitSemanticDoc(&rec, rec.Mega || rec.Kind == "megatheorem")
 				curBlock = append(curBlock, rec)
@@ -909,22 +959,27 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		nextID++
 		repoSummaries[et.srcIdx].Decls++
 		rec := DeclRecord{
-			ID:      nextID,
-			Name:    d.Name,
-			Short:   d.Short,
-			Kind:    d.Kind,
-			Area:    d.Area,
-			Subarea: d.Subarea,
-			Module:  d.Module,
-			File:    d.File,
-			Line:    d.Line,
-			Sig:     d.Sig,
-			Doc:     d.Doc,
-			Mega:    d.Mega,
-			Lab:     d.Lab,
-			Repo:    d.Repo,
-			URL:     d.URL,
-			Refs:    d.Refs,
+			ID:             nextID,
+			Name:           d.Name,
+			Short:          d.Short,
+			Kind:           d.Kind,
+			Area:           d.Area,
+			Subarea:        d.Subarea,
+			Module:         d.Module,
+			File:           d.File,
+			Line:           d.Line,
+			Sig:            d.Sig,
+			Doc:            d.Doc,
+			Mega:           d.Mega,
+			HasCorrection:  d.HasCorrection,
+			CorrectionNote: d.CorrectionNote,
+			Lab:            d.Lab,
+			Repo:           d.Repo,
+			URL:            d.URL,
+			Refs:           d.Refs,
+		}
+		if len(rec.Refs) > 0 {
+			populateRefPaperIDs(rec.Refs)
 		}
 		curBlock = append(curBlock, rec)
 		if len(curBlock) == DeclBlockSize {
@@ -935,14 +990,78 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		}
 		if len(rec.Refs) > 0 {
 			annotatedCount++
+			for _, ref := range rec.Refs {
+				pid := ref.PaperID
+				if pid == "" {
+					continue
+				}
+				pa := papers[pid]
+				if pa == nil {
+					pa = &paperAccum{
+						id:             pid,
+						title:          ref.Title,
+						authors:        ref.Authors,
+						year:           ref.Year,
+						doi:            ref.DOI,
+						url:            ref.URL,
+						repo:           rec.Repo,
+						hasCorrection:  rec.HasCorrection,
+						correctionNote: rec.CorrectionNote,
+						areaCounts:     make(map[string]int, 2),
+						subareaSet:     make(map[string]struct{}, 4),
+						moduleSet:      make(map[string]struct{}, 4),
+					}
+					papers[pid] = pa
+				} else {
+					if rec.HasCorrection && !pa.hasCorrection {
+						pa.hasCorrection = true
+						pa.correctionNote = rec.CorrectionNote
+					}
+					if pa.repo == "" && rec.Repo != "" {
+						pa.repo = rec.Repo
+					}
+				}
+				pa.totalDecls++
+				if len(pa.decls) < maxDeclsPerPaper {
+					pa.decls = append(pa.decls, nextID)
+				}
+				if rec.Area != "" {
+					pa.areaCounts[rec.Area]++
+					aps := areaPaperStats[rec.Area]
+					if aps == nil {
+						aps = make(map[string]*areaPaperStat, 64)
+						areaPaperStats[rec.Area] = aps
+					}
+					st := aps[pid]
+					if st == nil {
+						st = &areaPaperStat{}
+						aps[pid] = st
+					}
+					st.decls++
+				}
+			}
 		}
 		if rec.Lab != "" {
 			labPostings[rec.Lab] = append(labPostings[rec.Lab], nextID)
+		}
+		if rec.Repo != "" {
+			repoPostings[rec.Repo] = append(repoPostings[rec.Repo], nextID)
+		}
+		if rec.HasCorrection {
+			correctionPostings = append(correctionPostings, nextID)
 		}
 		emitSemanticDoc(&rec, true)
 		if rec.Area != "" {
 			areaPostings[rec.Area] = append(areaPostings[rec.Area], nextID)
 			areaFiles[rec.Area]++
+			if rec.Subarea != "" {
+				sk := rec.Area + "/" + rec.Subarea
+				subareaPostings[sk] = append(subareaPostings[sk], nextID)
+				if areaSubareas[rec.Area] == nil {
+					areaSubareas[rec.Area] = make(map[string]struct{}, 8)
+				}
+				areaSubareas[rec.Area][rec.Subarea] = struct{}{}
+			}
 		}
 		if rec.Kind != "" {
 			kindPostings[rec.Kind] = append(kindPostings[rec.Kind], nextID)
@@ -991,6 +1110,17 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		_ = batch.Close()
 		return nil, fmt.Errorf("write lab postings: %w", err)
 	}
+	if err := writePostingMap(KeyRepo, repoPostings); err != nil {
+		_ = batch.Close()
+		return nil, fmt.Errorf("write repo postings: %w", err)
+	}
+	if len(correctionPostings) > 0 {
+		if err := batch.Set(KeyCorrectionAll, EncodePostings(correctionPostings)); err != nil {
+			_ = batch.Close()
+			return nil, fmt.Errorf("write correction postings: %w", err)
+		}
+		inBatch++
+	}
 	if err := writePostingMap(KeyArea, areaPostings); err != nil {
 		_ = batch.Close()
 		return nil, fmt.Errorf("write area postings: %w", err)
@@ -1022,9 +1152,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		inBatch++
 	}
 
-	// Write area_papers:<Area> (top 150 per area) and collect the deduplicated set
-	// of selected papers so paper_meta/paper_decls stay compact.
-	selectedPapers := make(map[string]struct{}, len(areaPaperStats)*maxPapersPerArea)
+	// Write area_papers:<Area> (top 150 per area).
 	areaNames := make([]string, 0, len(areaPostings))
 	for a := range areaPostings {
 		areaNames = append(areaNames, a)
@@ -1065,7 +1193,6 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		topPapers := make([]PaperSummary, len(list))
 		for i, rp := range list {
 			topPapers[i] = rp.summary
-			selectedPapers[rp.summary.ID] = struct{}{}
 		}
 		rawPapers, err := json.Marshal(topPapers)
 		if err != nil {
@@ -1084,14 +1211,14 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		}
 	}
 
-	// Write paper_meta:<id> and paper_decls:<id> ONLY for papers selected into at
-	// least one area_papers:<Area>.
-	selectedPaperIDs := make([]string, 0, len(selectedPapers))
-	for pid := range selectedPapers {
-		selectedPaperIDs = append(selectedPaperIDs, pid)
+	// Write paper_meta:<id> and paper_decls:<id> for ALL papers so clicking any
+	// formalized paper anywhere in search or author profiles opens its real Theorem Spine.
+	allPaperIDs := make([]string, 0, len(papers))
+	for pid := range papers {
+		allPaperIDs = append(allPaperIDs, pid)
 	}
-	sort.Strings(selectedPaperIDs)
-	for _, pid := range selectedPaperIDs {
+	sort.Strings(allPaperIDs)
+	for _, pid := range allPaperIDs {
 		pa := papers[pid]
 		if pa == nil {
 			continue
@@ -1114,6 +1241,43 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		if inBatch >= batchSize {
 			if err := flushBatch(); err != nil {
 				return nil, fmt.Errorf("flush paper batch: %w", err)
+			}
+		}
+	}
+
+	// Build & write First-Class Authors Directory (meta:authors) and Collaboration Graph (author:<norm>).
+	authorDirectory, authorDetails := buildAuthorsIndex(papers)
+	if len(authorDirectory) > 0 {
+		dirBytes, err := marshalAuthorSummaryList(authorDirectory)
+		if err != nil {
+			_ = batch.Close()
+			return nil, fmt.Errorf("marshal authors directory: %w", err)
+		}
+		if err := batch.Set(KeyAuthorsDirectory, dirBytes); err != nil {
+			_ = batch.Close()
+			return nil, fmt.Errorf("write authors directory: %w", err)
+		}
+		inBatch++
+		authorNorms := make([]string, 0, len(authorDetails))
+		for norm := range authorDetails {
+			authorNorms = append(authorNorms, norm)
+		}
+		sort.Strings(authorNorms)
+		for _, norm := range authorNorms {
+			detBytes, err := json.Marshal(authorDetails[norm])
+			if err != nil {
+				_ = batch.Close()
+				return nil, fmt.Errorf("marshal author %s: %w", norm, err)
+			}
+			if err := batch.Set(KeyAuthorDetail(norm), detBytes); err != nil {
+				_ = batch.Close()
+				return nil, fmt.Errorf("write author %s: %w", norm, err)
+			}
+			inBatch++
+			if inBatch >= batchSize {
+				if err := flushBatch(); err != nil {
+					return nil, fmt.Errorf("flush author batch: %w", err)
+				}
 			}
 		}
 	}
@@ -1210,6 +1374,13 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 	}
 	inBatch++
 
+	sort.Slice(repoSummaries, func(i, j int) bool {
+		if repoSummaries[i].Decls != repoSummaries[j].Decls {
+			return repoSummaries[i].Decls > repoSummaries[j].Decls
+		}
+		return repoSummaries[i].Repo < repoSummaries[j].Repo
+	})
+
 	manifest := &Manifest{
 		SchemaVersion:    SchemaVersion,
 		CommitSHA:        opts.CommitSHA,
@@ -1218,6 +1389,8 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		TotalDecls:       int(nextID),
 		MegatheoremCount: len(megaPostings),
 		AnnotatedCount:   annotatedCount,
+		CorrectionCount:  len(correctionPostings),
+		AuthorCount:      len(authorDirectory),
 		Labs:             sortedFacets(labPostings),
 		Repos:            repoSummaries,
 		Areas:            areas,

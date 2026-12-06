@@ -25,8 +25,10 @@ type Decl struct {
 	Line    int    `json:"line"`
 	Sig     string `json:"sig,omitempty"`
 	Doc     string `json:"doc,omitempty"`
-	Mega    bool   `json:"mega,omitempty"`
-	Lab     string `json:"lab,omitempty"`
+	Mega           bool   `json:"mega,omitempty"`
+	HasCorrection  bool   `json:"has_correction,omitempty"`
+	CorrectionNote string `json:"correction_note,omitempty"`
+	Lab            string `json:"lab,omitempty"`
 	Repo    string `json:"repo,omitempty"`
 	URL     string `json:"url,omitempty"`
 	Refs    []Ref  `json:"refs,omitempty"`

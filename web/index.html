@@ -90,17 +90,17 @@
     </div>
   </header>
 
-  <div id="mini-opfs-strip" class="mini-opfs-strip" aria-label="Live OPFS piece map and range telemetry">
+  <div id="mini-opfs-strip" class="mini-opfs-strip" aria-label="Live TreeDB object-store piece map and range telemetry">
     <div class="rail mini-opfs-inner">
-      <span class="mini-opfs-tag" title="TreeDB OPFS 128 KiB block cache">
+      <span class="mini-opfs-tag" title="TreeDB streams 128 KiB value-log blocks on demand from static object storage into browser OPFS — like BitTorrent pieces">
         <span id="mini-opfs-dot" class="mini-opfs-dot" aria-hidden="true"></span>
-        <span>OPFS</span>
+        <span>TreeDB Pieces</span>
       </span>
-      <div class="mini-piece-wrap" title="Live OPFS segment piece map (green = cached, indigo = touched by latest query, ivory = remote)">
+      <div class="mini-piece-wrap" title="Live OPFS segment piece map (green = cached locally, amber = fetched for latest query, ivory = remote object store)">
         <canvas id="mini-piece-bar" class="mini-piece-bar" height="14" aria-label="Live OPFS segment piece map"></canvas>
       </div>
-      <span id="mini-opfs-readout" class="mini-opfs-readout tabular">Initializing OPFS&hellip;</span>
-      <button id="mini-opfs-inspect-btn" class="tactile-btn tactile-btn--secondary tactile-btn--xs mini-opfs-btn" type="button" aria-haspopup="dialog" aria-controls="opfs-modal">Inspect / Clear &#8599;</button>
+      <span id="mini-opfs-readout" class="mini-opfs-readout tabular">Streaming 128 KiB blocks from object store&hellip;</span>
+      <button id="mini-opfs-inspect-btn" class="tactile-btn tactile-btn--secondary tactile-btn--xs mini-opfs-btn" type="button" aria-haspopup="dialog" aria-controls="opfs-modal">Inspect &#8599;</button>
     </div>
   </div>
 
@@ -206,8 +206,24 @@
           </div>
 
           <div id="lab-facet-group" class="facet-group" hidden>
-            <span class="facet-group-label">AI Lab</span>
-            <div id="lab-facets" class="kind-chips" role="group" aria-label="Filter by AI laboratory"></div>
+            <span class="facet-group-label">Source / Lab</span>
+            <div id="lab-facets" class="kind-chips" role="group" aria-label="Filter by source lab"></div>
+          </div>
+
+          <div id="repo-facet-group" class="facet-group" hidden>
+            <label class="facet-group-label" for="repo-select">Repository</label>
+            <select id="repo-select" class="tactile-select">
+              <option value="">All repositories</option>
+            </select>
+          </div>
+
+          <div id="corrections-facet-group" class="facet-group" hidden>
+            <span class="facet-group-label">Formalization audit</span>
+            <label class="toggle-row" title="Papers where Lean formalization identified statement discrepancies, minor corrections, or counterexamples">
+              <input id="toggle-corrections" type="checkbox">
+              <span class="toggle-text">With Lean corrections</span>
+              <span id="count-corrections" class="facet-count tabular">0</span>
+            </label>
           </div>
 
           <div class="facet-group" hidden>
@@ -246,8 +262,87 @@
       </aside>
 
       <div class="results-col">
-        <!-- Atlas of PaperLib Landing View -->
-        <section id="atlas-view" class="atlas-view" aria-label="Atlas of PaperLib" hidden>
+        <!-- Directory of Explorable Indexes (Landing View) -->
+        <section id="atlas-view" class="atlas-view" aria-label="Directory of Formalized Math Indexes" hidden>
+          <!-- Agent MCP / Skill Hero Card -->
+          <div class="tactile-card agent-hero-card" aria-label="Use Frontier Math TreeDB with AI agents">
+            <div class="agent-hero-copy">
+              <div class="agent-hero-top">
+                <span class="badge badge--lab">AGENT SKILL &amp; MCP</span>
+                <span class="agent-hero-meta">Zero-server TreeDB object-store index &middot; 128 KiB HTTP Range blocks</span>
+              </div>
+              <h2 class="agent-hero-title">Plug this 3.77M-theorem math index into your AI agent</h2>
+              <p class="agent-hero-sub">Give Claude Code, Codex, Cursor, or Antigravity direct search over all DeepMind, OpenAI, Anthropic &amp; Axiom Lean 4 proofs, authors, and corrections via <code>SKILL.md</code> or the static TreeDB release pack.</p>
+            </div>
+            <div class="agent-hero-actions">
+              <button id="copy-skill-btn" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button">Copy Agent Skill Prompt</button>
+              <button id="copy-mcp-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Copy CLI / Pack Snippet</button>
+              <a class="tactile-btn tactile-btn--secondary tactile-btn--sm" href="./SKILL.md" target="_blank" rel="noopener noreferrer">View SKILL.md &#8599;</a>
+            </div>
+          </div>
+
+          <div class="directory-nav-bar" role="tablist" aria-label="Browse index views">
+            <button id="dir-tab-areas" class="dir-tab is-active" type="button" role="tab" aria-selected="true" data-dir-tab="areas">
+              <span>Mathematical Areas</span>
+              <span id="dir-count-areas" class="dir-tab-count tabular"></span>
+            </button>
+            <button id="dir-tab-repos" class="dir-tab" type="button" role="tab" aria-selected="false" data-dir-tab="repos">
+              <span>Sources &amp; Repos</span>
+              <span id="dir-count-repos" class="dir-tab-count tabular"></span>
+            </button>
+            <button id="dir-tab-authors" class="dir-tab" type="button" role="tab" aria-selected="false" data-dir-tab="authors">
+              <span>Authors &amp; Graph</span>
+              <span id="dir-count-authors" class="dir-tab-count tabular"></span>
+            </button>
+            <button id="dir-tab-corrections" class="dir-tab" type="button" role="tab" aria-selected="false" data-dir-tab="corrections">
+              <span>Lean Corrections</span>
+              <span id="dir-count-corrections" class="dir-tab-count tabular"></span>
+            </button>
+          </div>
+
+          <!-- Directory Tab 1: Mathematical Areas (default) -->
+          <div id="atlas-areas-section" class="atlas-section">
+            <div class="atlas-section-head">
+              <div>
+                <p class="eyebrow">DIRECTORY &middot; SORTED BY COUNT</p>
+                <h2 class="atlas-heading">Mathematical Areas</h2>
+              </div>
+              <span id="atlas-areas-summary" class="atlas-summary tabular"></span>
+            </div>
+            <div id="atlas-areas-grid" class="atlas-grid"></div>
+            <div id="atlas-areas-more-wrap" class="load-more-wrap" hidden>
+              <button id="atlas-areas-more-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Show all areas</button>
+            </div>
+          </div>
+
+          <!-- Directory Tab 2: Sources & Repositories -->
+          <div id="directory-repos-section" class="atlas-section" hidden>
+            <div class="atlas-section-head">
+              <div>
+                <p class="eyebrow">SOURCES &middot; SORTED BY DECLARATIONS</p>
+                <h2 class="atlas-heading">Sources &amp; Repositories</h2>
+              </div>
+              <input id="repo-dir-filter" class="dir-filter-input" type="search" placeholder="Filter repos (e.g. formal-papers-2023, grh)&hellip;" aria-label="Filter repositories">
+            </div>
+            <div id="repo-lab-pills" class="dir-pill-row" role="group" aria-label="Filter repositories by lab"></div>
+            <div id="directory-repos-grid" class="atlas-grid"></div>
+          </div>
+
+          <!-- Directory Tab 3: First-Class Authors & Collaboration Graph -->
+          <div id="directory-authors-section" class="atlas-section" hidden>
+            <div class="atlas-section-head">
+              <div>
+                <p class="eyebrow">ENTITIES &middot; SORTED BY FORMALIZED PAPERS</p>
+                <h2 class="atlas-heading">Authors &amp; Co-Author Network</h2>
+              </div>
+              <input id="author-dir-filter" class="dir-filter-input" type="search" placeholder="Filter authors (e.g. Kaneko, Lester, Serre)&hellip;" aria-label="Filter authors">
+            </div>
+            <div id="directory-authors-grid" class="atlas-grid"></div>
+            <div id="authors-more-wrap" class="load-more-wrap" hidden>
+              <button id="authors-more-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Load more authors</button>
+            </div>
+          </div>
+
           <div id="atlas-spotlight-section" class="atlas-section" hidden>
             <div class="atlas-section-head">
               <div>
@@ -258,17 +353,29 @@
             </div>
             <div id="atlas-spotlight-grid" class="spotlight-grid"></div>
           </div>
+        </section>
 
-          <div id="atlas-areas-section" class="atlas-section">
-            <div class="atlas-section-head">
+        <!-- Interactive Author Room & Co-Author Collaboration Graph -->
+        <section id="author-room" class="area-room" aria-label="Author Profile and Collaboration Graph" hidden>
+          <div class="tactile-card area-dossier">
+            <nav id="author-breadcrumb" class="area-breadcrumb" aria-label="Author navigation"></nav>
+            <div class="area-dossier-head">
               <div>
-                <p class="eyebrow">ATLAS</p>
-                <h2 class="atlas-heading">Mathematical Areas</h2>
+                <h2 id="author-title" class="area-title"></h2>
+                <p id="author-subtitle" class="area-description"></p>
               </div>
-              <span id="atlas-areas-summary" class="atlas-summary tabular"></span>
+              <div id="author-kpis" class="area-kpis tabular"></div>
             </div>
-            <div id="atlas-areas-grid" class="atlas-grid"></div>
+            <div id="author-graph-wrap" class="author-graph-wrap" hidden>
+              <div class="author-graph-head">
+                <span class="eyebrow">CO-AUTHOR COLLABORATION GRAPH</span>
+                <span class="author-graph-hint">Click any co-author node to explore their formalized papers</span>
+              </div>
+              <div id="author-graph-svg" class="author-graph-svg"></div>
+              <div id="author-coauthors-strip" class="subtopics-strip"></div>
+            </div>
           </div>
+          <div id="author-papers-list" class="results-list"></div>
         </section>
 
         <!-- Interactive Area Room -->
@@ -394,6 +501,9 @@
         <div id="paper-dossier-kpis" class="paper-dossier-kpis tabular"></div>
         <a id="paper-dossier-ext-link" class="tactile-btn tactile-btn--primary tactile-btn--sm" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Paper &#8599;</a>
       </div>
+
+      <div id="paper-authors-bar" class="paper-authors-bar" hidden></div>
+      <div id="paper-correction-banner" class="paper-correction-banner" hidden></div>
 
       <section class="drawer-section" id="paper-modules-section" hidden>
         <div class="drawer-section-head">

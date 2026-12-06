@@ -267,16 +267,18 @@ func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, err
 
 	case "search":
 		q := searchdb.SearchQuery{
-			Q:            stringField(a, "q", ""),
-			Lab:          stringField(a, "lab", ""),
-			Area:         stringField(a, "area", ""),
-			Subarea:      stringField(a, "subarea", ""),
-			Kind:         stringField(a, "kind", ""),
-			MegaOnly:     boolField(a, "megaOnly"),
-			CarriersOnly: boolField(a, "carriersOnly"),
-			Sort:         stringField(a, "sort", "relevance"),
-			Limit:        intField(a, "limit", searchdb.DefaultSearchLimit),
-			Offset:       intField(a, "offset", 0),
+			Q:               stringField(a, "q", ""),
+			Lab:             stringField(a, "lab", ""),
+			Repo:            stringField(a, "repo", ""),
+			Area:            stringField(a, "area", ""),
+			Subarea:         stringField(a, "subarea", ""),
+			Kind:            stringField(a, "kind", ""),
+			MegaOnly:        boolField(a, "megaOnly"),
+			CarriersOnly:    boolField(a, "carriersOnly"),
+			CorrectionsOnly: boolField(a, "correctionsOnly"),
+			Sort:            stringField(a, "sort", "relevance"),
+			Limit:           intField(a, "limit", searchdb.DefaultSearchLimit),
+			Offset:          intField(a, "offset", 0),
 		}
 		res, err := eng.Search(q)
 		if err != nil {
@@ -325,6 +327,29 @@ func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, err
 		}
 		limit := intField(a, "limit", 60)
 		res, err := eng.PaperDetail(id, limit)
+		if err != nil {
+			return eng, null, err
+		}
+		out, err := jsJSON(res)
+		return eng, out, err
+
+	case "authors":
+		q := stringField(a, "q", "")
+		limit := intField(a, "limit", 60)
+		offset := intField(a, "offset", 0)
+		res, err := eng.Authors(q, limit, offset)
+		if err != nil {
+			return eng, null, err
+		}
+		out, err := jsJSON(res)
+		return eng, out, err
+
+	case "authorDetail":
+		norm := stringField(a, "norm", "")
+		if norm == "" {
+			return eng, null, errors.New("norm parameter is required")
+		}
+		res, err := eng.AuthorDetail(norm)
 		if err != nil {
 			return eng, null, err
 		}

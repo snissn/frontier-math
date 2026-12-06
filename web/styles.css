@@ -3039,3 +3039,320 @@ body[data-app-state="ready"] .mini-opfs-strip {
   border-radius: 10px;
   background: var(--surface);
 }
+
+/* === Agent MCP / Skill Hero Card === */
+.agent-hero-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 20px;
+  padding: 16px 18px;
+  margin-bottom: 18px;
+  border-left: 3px solid var(--accent);
+}
+
+.agent-hero-copy {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.agent-hero-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.agent-hero-meta {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.agent-hero-title {
+  margin: 0 0 4px;
+  font-size: 1.05rem;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.agent-hero-sub {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
+.agent-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+/* === Directory of Explorable Indexes === */
+.directory-nav-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dir-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 0.86rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.dir-tab:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.dir-tab.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.dir-tab-count {
+  font-size: 0.76rem;
+  opacity: 0.85;
+}
+
+.dir-filter-input {
+  width: min(320px, 100%);
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.86rem;
+}
+
+.dir-filter-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.dir-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+/* === Author Collaboration Graph & Paper Corrections === */
+.author-graph-wrap {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.author-graph-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.author-graph-hint {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.author-graph-svg {
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  margin-bottom: 10px;
+}
+
+.author-graph-svg svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 280px;
+}
+
+.paper-authors-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.paper-correction-banner {
+  margin: 10px 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.badge--correction {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+}
+
+/* === Strict Overflow & Mobile (iPhone 390x844) Layout Fixes === */
+html, body {
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+.results-col,
+.atlas-view,
+.atlas-section,
+.area-room,
+.area-dossier,
+.result-card,
+.atlas-card,
+.spotlight-grid > *,
+.atlas-grid > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.result-card,
+.atlas-card {
+  overflow: hidden;
+}
+
+.card-breadcrumb,
+.card-name,
+.card-doc,
+.card-citation-link,
+.drawer-breadcrumb,
+.drawer-title {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.card-sig,
+.code-panel {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (max-width: 720px) {
+  .rail {
+    padding-left: 14px;
+    padding-right: 14px;
+    max-width: 100%;
+  }
+
+  .header-inner {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 48px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    gap: 8px;
+  }
+
+  .header-nav {
+    display: none;
+  }
+
+  .header-status {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: flex-start;
+  }
+
+  .status-pill,
+  .opfs-trigger-btn {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mini-opfs-inner {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .mini-piece-wrap {
+    flex: 1 1 160px;
+    min-width: 120px;
+  }
+
+  .mini-opfs-readout {
+    font-size: 0.72rem;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .scholar-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .stat-tray {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .workspace {
+    display: block;
+  }
+
+  .atlas-grid,
+  .spotlight-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .atlas-section-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .dir-filter-input {
+    width: 100%;
+  }
+
+  .results-toolbar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .inspector-drawer {
+    width: 100vw !important;
+    max-width: 100vw !important;
+  }
+
+  .footer-inner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+}

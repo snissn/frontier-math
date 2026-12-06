@@ -25,10 +25,12 @@ const (
 )
 
 var (
-	KeyManifest   = []byte("meta:manifest")
-	KeyAtlas      = []byte("meta:atlas")
-	KeyMegaAll    = []byte("mega:all")
-	KeyCarrierAll = []byte("carrier:all")
+	KeyManifest         = []byte("meta:manifest")
+	KeyAtlas            = []byte("meta:atlas")
+	KeyAuthorsDirectory = []byte("meta:authors")
+	KeyMegaAll          = []byte("mega:all")
+	KeyCarrierAll       = []byte("carrier:all")
+	KeyCorrectionAll    = []byte("correction:all")
 )
 
 // FacetCount is a named count entry for area/kind histograms.
@@ -79,6 +81,8 @@ type Manifest struct {
 	TotalDecls       int                 `json:"total_decls"`
 	MegatheoremCount int                 `json:"megatheorem_count"`
 	AnnotatedCount   int                 `json:"annotated_count"`
+	CorrectionCount  int                 `json:"correction_count,omitempty"`
+	AuthorCount      int                 `json:"author_count,omitempty"`
 	Labs             []FacetCount        `json:"labs,omitempty"`
 	Repos            []RepoSummary       `json:"repos,omitempty"`
 	Areas            []FacetCount        `json:"areas"`
@@ -87,45 +91,51 @@ type Manifest struct {
 
 // DeclRecord is the compact JSON record stored under `decl:<uint32be>`.
 type DeclRecord struct {
-	ID      uint32          `json:"id"`
-	Name    string          `json:"name"`
-	Short   string          `json:"short"`
-	Kind    string          `json:"kind"`
-	Area    string          `json:"area"`
-	Subarea string          `json:"subarea"`
-	Module  string          `json:"module"`
-	File    string          `json:"file"`
-	Line    int             `json:"line"`
-	Sig     string          `json:"sig,omitempty"`
-	Doc     string          `json:"doc,omitempty"`
-	Mega    bool            `json:"mega,omitempty"`
-	Lab     string          `json:"lab,omitempty"`
-	Repo    string          `json:"repo,omitempty"`
-	URL     string          `json:"url,omitempty"`
-	Refs    []leanparse.Ref `json:"refs,omitempty"`
+	ID             uint32          `json:"id"`
+	Name           string          `json:"name"`
+	Short          string          `json:"short"`
+	Kind           string          `json:"kind"`
+	Area           string          `json:"area"`
+	Subarea        string          `json:"subarea"`
+	Module         string          `json:"module"`
+	File           string          `json:"file"`
+	Line           int             `json:"line"`
+	Sig            string          `json:"sig,omitempty"`
+	Doc            string          `json:"doc,omitempty"`
+	Mega           bool            `json:"mega,omitempty"`
+	HasCorrection  bool            `json:"has_correction,omitempty"`
+	CorrectionNote string          `json:"correction_note,omitempty"`
+	Lab            string          `json:"lab,omitempty"`
+	Repo           string          `json:"repo,omitempty"`
+	URL            string          `json:"url,omitempty"`
+	Refs           []leanparse.Ref `json:"refs,omitempty"`
 }
 
 // SearchQuery defines the parameters accepted by Engine.Search.
 type SearchQuery struct {
-	Q            string `json:"q"`
-	Lab          string `json:"lab,omitempty"`
-	Area         string `json:"area,omitempty"`
-	Subarea      string `json:"subarea,omitempty"`
-	Kind         string `json:"kind,omitempty"`
-	MegaOnly     bool   `json:"megaOnly,omitempty"`
-	CarriersOnly bool   `json:"carriersOnly,omitempty"`
-	Sort         string `json:"sort,omitempty"`
-	Limit        int    `json:"limit,omitempty"`
-	Offset       int    `json:"offset,omitempty"`
+	Q               string `json:"q"`
+	Lab             string `json:"lab,omitempty"`
+	Repo            string `json:"repo,omitempty"`
+	Area            string `json:"area,omitempty"`
+	Subarea         string `json:"subarea,omitempty"`
+	Kind            string `json:"kind,omitempty"`
+	MegaOnly        bool   `json:"megaOnly,omitempty"`
+	CarriersOnly    bool   `json:"carriersOnly,omitempty"`
+	CorrectionsOnly bool   `json:"correctionsOnly,omitempty"`
+	Sort            string `json:"sort,omitempty"`
+	Limit           int    `json:"limit,omitempty"`
+	Offset          int    `json:"offset,omitempty"`
 }
 
 // Facets contains live facet counts computed on uint32 docID lists.
 type Facets struct {
 	Labs         []FacetCount `json:"labs,omitempty"`
+	Repos        []FacetCount `json:"repos,omitempty"`
 	Areas        []FacetCount `json:"areas"`
 	Kinds        []FacetCount `json:"kinds"`
 	Megatheorems int          `json:"megatheorems"`
 	Carriers     int          `json:"carriers"`
+	Corrections  int          `json:"corrections,omitempty"`
 }
 
 // SearchResult is returned by Engine.Search.
@@ -182,8 +192,55 @@ type PaperSummary struct {
 	Area         string   `json:"area,omitempty"`
 	Subareas     []string `json:"subareas,omitempty"`
 	Modules      []string `json:"modules,omitempty"`
-	Decls        int      `json:"decls"`
-	Megatheorems int      `json:"megatheorems"`
+	Decls          int      `json:"decls"`
+	Megatheorems   int      `json:"megatheorems"`
+	HasCorrection  bool     `json:"has_correction,omitempty"`
+	CorrectionNote string   `json:"correction_note,omitempty"`
+	Repo           string   `json:"repo,omitempty"`
+}
+
+// AuthorSummary describes a first-class extracted paper author for the Authors directory.
+type AuthorSummary struct {
+	Name           string   `json:"name"`
+	Norm           string   `json:"norm"`
+	Papers         int      `json:"papers"`
+	Decls          int      `json:"decls"`
+	CoauthorsCount int      `json:"coauthors_count"`
+	Corrections    int      `json:"corrections,omitempty"`
+	TopAreas       []string `json:"top_areas,omitempty"`
+	YearMin        int      `json:"year_min,omitempty"`
+	YearMax        int      `json:"year_max,omitempty"`
+}
+
+// AuthorCoauthor represents a collaboration graph edge between two authors.
+type AuthorCoauthor struct {
+	Name         string `json:"name"`
+	Norm         string `json:"norm"`
+	SharedPapers int    `json:"shared_papers"`
+}
+
+// AuthorDetail is stored under `author:<norm>` for rich Author Room + Collaboration Graph exploration.
+type AuthorDetail struct {
+	Name        string           `json:"name"`
+	Norm        string           `json:"norm"`
+	Papers      []PaperSummary   `json:"papers"`
+	Coauthors   []AuthorCoauthor `json:"coauthors"`
+	Areas       []FacetCount     `json:"areas"`
+	TotalDecls  int              `json:"total_decls"`
+	Corrections int              `json:"corrections,omitempty"`
+}
+
+// AuthorsDirectoryResult is returned by Engine.Authors.
+type AuthorsDirectoryResult struct {
+	Authors   []AuthorSummary `json:"authors"`
+	Total     int             `json:"total"`
+	ElapsedMS float64         `json:"elapsedMs"`
+}
+
+// AuthorDetailResult is returned by Engine.AuthorDetail.
+type AuthorDetailResult struct {
+	Author    AuthorDetail `json:"author"`
+	ElapsedMS float64      `json:"elapsedMs"`
 }
 
 // AtlasData is stored under meta:atlas and returned by Engine.Atlas.
@@ -235,6 +292,14 @@ func KeyTok(tok string) []byte {
 
 func KeyLab(lab string) []byte {
 	return []byte("lab:" + lab)
+}
+
+func KeyRepo(repo string) []byte {
+	return []byte("repo:" + repo)
+}
+
+func KeyAuthorDetail(norm string) []byte {
+	return []byte("author:" + norm)
 }
 
 func KeyArea(area string) []byte {

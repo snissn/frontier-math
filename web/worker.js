@@ -1424,6 +1424,8 @@ self.onmessage = e => {
                 case "atlas":
                 case "areaDetail":
                 case "paper":
+                case "authors":
+                case "authorDetail":
                 case "randomMega": {
                     if (!dbOpened) {
                         throw makeCodedError("WORKER_ERROR", "TreeDB database is not open");

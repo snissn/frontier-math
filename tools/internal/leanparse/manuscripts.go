@@ -160,12 +160,157 @@ func ParseOpenAIContents(contentsPath, repoSlug, branch string) ([]Decl, error) 
 }
 
 type formalizationMeta struct {
-	Title   string
-	Authors []string
-	Year    int
-	URL     string
-	ArXiv   string
-	Venue   string
+	Title          string
+	Authors        []string
+	Year           int
+	URL            string
+	ArXiv          string
+	Venue          string
+	SourceCategory string
+}
+
+// EraPaperMeta carries structured paper metadata extracted from a DeepMind era-paper
+// directory (formalization.yaml + README.md) so all Lean declarations inside that
+// paper inherit its real mathematical area, human-readable subtopic, authors, and
+// correction/discrepancy notes.
+type EraPaperMeta struct {
+	Title          string
+	Authors        []string
+	AuthorsJoined  string
+	Year           int
+	URL            string
+	Venue          string
+	Area           string
+	Subarea        string
+	HasCorrection  bool
+	CorrectionNote string
+	Ref            Ref
+}
+
+var arxivCodeMap = map[string][2]string{
+	"cs":       {"Computer Science", "Computer Science (cs)"},
+	"cs.cc":    {"Computer Science", "Computational Complexity (cs.CC)"},
+	"cs.ds":    {"Computer Science", "Data Structures & Algorithms (cs.DS)"},
+	"cs.lo":    {"Computer Science", "Logic in CS (cs.LO)"},
+	"cs.dm":    {"Computer Science", "Discrete Mathematics (cs.DM)"},
+	"cs.it":    {"Computer Science", "Information Theory (cs.IT)"},
+	"cs.lg":    {"Computer Science", "Machine Learning (cs.LG)"},
+	"cs.gt":    {"Computer Science", "Computer Science & Game Theory (cs.GT)"},
+	"cs.cr":    {"Computer Science", "Cryptography & Security (cs.CR)"},
+	"cs.cg":    {"Computer Science", "Computational Geometry (cs.CG)"},
+	"cs.fl":    {"Computer Science", "Formal Languages & Automata (cs.FL)"},
+	"cs.ai":    {"Computer Science", "Artificial Intelligence (cs.AI)"},
+	"cs.pl":    {"Computer Science", "Programming Languages (cs.PL)"},
+	"cs.na":    {"Computer Science", "Numerical Analysis (cs.NA)"},
+	"cs.sc":    {"Computer Science", "Symbolic Computation (cs.SC)"},
+	"math.nt":  {"Number Theory", "Number Theory (math.NT)"},
+	"math.co":  {"Combinatorics", "Combinatorics (math.CO)"},
+	"math.ag":  {"Algebraic Geometry", "Algebraic Geometry (math.AG)"},
+	"math.pr":  {"Probability", "Probability (math.PR)"},
+	"math.ap":  {"Analysis", "Analysis of PDEs (math.AP)"},
+	"math.ca":  {"Analysis", "Classical Analysis & ODEs (math.CA)"},
+	"math.fa":  {"Analysis", "Functional Analysis (math.FA)"},
+	"math.cv":  {"Analysis", "Complex Variables (math.CV)"},
+	"math.sp":  {"Analysis", "Spectral Theory (math.SP)"},
+	"math.gr":  {"Algebra", "Group Theory (math.GR)"},
+	"math.rt":  {"Algebra", "Representation Theory (math.RT)"},
+	"math.ac":  {"Algebra", "Commutative Algebra (math.AC)"},
+	"math.ra":  {"Algebra", "Rings & Algebras (math.RA)"},
+	"math.qa":  {"Algebra", "Quantum Algebra (math.QA)"},
+	"math.kt":  {"Algebra", "K-Theory & Homology (math.KT)"},
+	"math.ct":  {"Algebra", "Category Theory (math.CT)"},
+	"math.gt":  {"Topology", "Geometric Topology (math.GT)"},
+	"math.at":  {"Topology", "Algebraic Topology (math.AT)"},
+	"math.gn":  {"Topology", "General Topology (math.GN)"},
+	"math.sg":  {"Geometry", "Symplectic Geometry (math.SG)"},
+	"math.dg":  {"Geometry", "Differential Geometry (math.DG)"},
+	"math.mg":  {"Geometry", "Metric Geometry (math.MG)"},
+	"math.lo":  {"Logic", "Mathematical Logic (math.LO)"},
+	"math.ds":  {"Dynamical Systems", "Dynamical Systems (math.DS)"},
+	"math.oc":  {"Optimization", "Optimization & Control (math.OC)"},
+	"math.na":  {"Numerical Analysis", "Numerical Analysis (math.NA)"},
+	"math.st":  {"Statistics", "Statistics Theory (math.ST)"},
+	"math.oa":  {"Analysis", "Operator Algebras (math.OA)"},
+	"math.mp":  {"Physics", "Mathematical Physics (math.MP)"},
+	"math-ph":  {"Physics", "Mathematical Physics (math-ph)"},
+	"quant-ph": {"Physics", "Quantum Physics (quant-ph)"},
+	"stat.ml":  {"Statistics", "Machine Learning (stat.ML)"},
+	"stat.th":  {"Statistics", "Statistics Theory (stat.TH)"},
+	"stat.me":  {"Statistics", "Statistics Methodology (stat.ME)"},
+	"econ.th":  {"Economics", "Theoretical Economics (econ.TH)"},
+	"q-fin":    {"Finance", "Quantitative Finance (q-fin)"},
+}
+
+var reArXivVenueCode = regexp.MustCompile(`(?i)\b(cs(?:\.[a-z]{2})?|math(?:\.[a-z]{2}|-ph)?|stat(?:\.[a-z]{2})?|quant-ph|econ\.[a-z]{2}|q-fin(?:\.[a-z]{2})?)\b`)
+
+func inferAreaSubareaFromVenue(venue, arxivID, title, abstract string) (string, string) {
+	if m := reArXivVenueCode.FindStringSubmatch(venue); len(m) > 1 {
+		code := strings.ToLower(m[1])
+		if pair, ok := arxivCodeMap[code]; ok {
+			return pair[0], pair[1]
+		}
+		if strings.HasPrefix(code, "cs") {
+			return "Computer Science", "Computer Science (" + m[1] + ")"
+		}
+		if strings.HasPrefix(code, "stat") {
+			return "Statistics", "Statistics (" + m[1] + ")"
+		}
+	}
+	lowID := strings.ToLower(arxivID)
+	switch {
+	case strings.HasPrefix(lowID, "cs-") || strings.HasPrefix(lowID, "cs/"):
+		return "Computer Science", "Computer Science (cs)"
+	case strings.HasPrefix(lowID, "quant-ph"):
+		return "Physics", "Quantum Physics (quant-ph)"
+	case strings.HasPrefix(lowID, "math-ph"):
+		return "Physics", "Mathematical Physics (math-ph)"
+	case strings.HasPrefix(lowID, "stat-"):
+		return "Statistics", "Statistics (stat)"
+	}
+	area := InferMathArea(title, abstract)
+	if area == "" {
+		area = "Mathematics"
+	}
+	if venue != "" {
+		return area, venue
+	}
+	return area, ""
+}
+
+func extractCorrectionNote(readme string) (bool, string) {
+	low := strings.ToLower(readme)
+	hasNotesHeading := strings.Contains(low, "## formalization notes")
+	hasCorrectionKeyword := strings.Contains(low, "discrepanc") ||
+		strings.Contains(low, "counterexample") ||
+		strings.Contains(low, "minor correction") ||
+		strings.Contains(low, "statement error") ||
+		strings.Contains(low, "amended lean")
+	if !hasNotesHeading && !hasCorrectionKeyword {
+		return false, ""
+	}
+	// Extract first substantive sentence after "## Formalization Notes" if present.
+	lines := strings.Split(readme, "\n")
+	inNotes := !hasNotesHeading
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if !inNotes {
+			if strings.HasPrefix(strings.ToLower(t), "## formalization notes") {
+				inNotes = true
+			}
+			continue
+		}
+		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "```") {
+			continue
+		}
+		clean := cleanHTMLAndMath(strings.TrimLeft(t, "*-1234567890. "))
+		if len(clean) >= 20 {
+			if len(clean) > 220 {
+				clean = clean[:217] + "..."
+			}
+			return true, clean
+		}
+	}
+	return hasCorrectionKeyword, ""
 }
 
 func unquoteYAMLValue(v string) string {
@@ -270,6 +415,72 @@ func parseFormalizationYAML(dir string) *formalizationMeta {
 		return nil
 	}
 	return &meta
+}
+
+// ParseEraPaperDir extracts BOTH the manuscript overview Decl and the structured
+// EraPaperMeta from a Google DeepMind era-paper directory (formalization.yaml + README.md)
+// so all Lean declarations in the same directory inherit the real mathematical area,
+// human-readable subtopic (e.g. "Computational Complexity (cs.CC)"), authors, and
+// formalization correction notes.
+func ParseEraPaperDir(dir, relPrefix, repoSlug, branch, lab, fallbackTitle string) (*Decl, *EraPaperMeta) {
+	d := ParseProjectReadme(dir, relPrefix, repoSlug, branch, lab, fallbackTitle, "")
+	if d == nil {
+		return nil, nil
+	}
+	fmeta := parseFormalizationYAML(dir)
+	readmeRaw, _ := os.ReadFile(filepath.Join(dir, "README.md"))
+	hasCorr, corrNote := extractCorrectionNote(string(readmeRaw))
+	d.HasCorrection = hasCorr
+	d.CorrectionNote = corrNote
+
+	venue := ""
+	arxivID := fallbackTitle
+	var authors []string
+	year := 0
+	paperURL := d.URL
+	if fmeta != nil {
+		venue = fmeta.Venue
+		if fmeta.ArXiv != "" {
+			arxivID = fmeta.ArXiv
+		}
+		authors = fmeta.Authors
+		year = fmeta.Year
+		if fmeta.URL != "" {
+			paperURL = fmeta.URL
+		}
+	}
+	area, subarea := inferAreaSubareaFromVenue(venue, arxivID, d.Name, d.Doc)
+	d.Area = area
+	if subarea != "" {
+		d.Subarea = subarea
+	}
+
+	authorsJoined := lab
+	if len(authors) > 0 {
+		authorsJoined = strings.Join(authors, ", ")
+	}
+	ref := Ref{
+		Title:   d.Name,
+		Authors: authorsJoined,
+		Year:    year,
+		URL:     paperURL,
+	}
+	d.Refs = []Ref{ref}
+
+	meta := &EraPaperMeta{
+		Title:          d.Name,
+		Authors:        authors,
+		AuthorsJoined:  authorsJoined,
+		Year:           year,
+		URL:            paperURL,
+		Venue:          venue,
+		Area:           area,
+		Subarea:        d.Subarea,
+		HasCorrection:  hasCorr,
+		CorrectionNote: corrNote,
+		Ref:            ref,
+	}
+	return d, meta
 }
 
 // ParseProjectReadme extracts a manuscript/overview Decl from a project README.md

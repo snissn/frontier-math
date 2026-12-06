@@ -60,15 +60,52 @@
     countCarriers: $("count-carriers"),
     labFacetGroup: $("lab-facet-group"),
     labFacets: $("lab-facets"),
+    repoFacetGroup: $("repo-facet-group"),
+    repoSelect: $("repo-select"),
+    correctionsFacetGroup: $("corrections-facet-group"),
+    toggleCorrections: $("toggle-corrections"),
+    countCorrections: $("count-corrections"),
     kindFacets: $("kind-facets"),
     areaFacets: $("area-facets"),
     atlasView: $("atlas-view"),
+    copySkillBtn: $("copy-skill-btn"),
+    copyMcpBtn: $("copy-mcp-btn"),
+    dirTabAreas: $("dir-tab-areas"),
+    dirTabRepos: $("dir-tab-repos"),
+    dirTabAuthors: $("dir-tab-authors"),
+    dirTabCorrections: $("dir-tab-corrections"),
+    dirCountAreas: $("dir-count-areas"),
+    dirCountRepos: $("dir-count-repos"),
+    dirCountAuthors: $("dir-count-authors"),
+    dirCountCorrections: $("dir-count-corrections"),
     atlasSpotlightSection: $("atlas-spotlight-section"),
     atlasSpotlightGrid: $("atlas-spotlight-grid"),
     atlasBrowseMegasBtn: $("atlas-browse-megas-btn"),
     atlasAreasSection: $("atlas-areas-section"),
     atlasAreasSummary: $("atlas-areas-summary"),
     atlasAreasGrid: $("atlas-areas-grid"),
+    atlasAreasMoreWrap: $("atlas-areas-more-wrap"),
+    atlasAreasMoreBtn: $("atlas-areas-more-btn"),
+    directoryReposSection: $("directory-repos-section"),
+    directoryReposGrid: $("directory-repos-grid"),
+    repoDirFilter: $("repo-dir-filter"),
+    repoLabPills: $("repo-lab-pills"),
+    directoryAuthorsSection: $("directory-authors-section"),
+    directoryAuthorsGrid: $("directory-authors-grid"),
+    authorDirFilter: $("author-dir-filter"),
+    authorsMoreWrap: $("authors-more-wrap"),
+    authorsMoreBtn: $("authors-more-btn"),
+    authorRoom: $("author-room"),
+    authorBreadcrumb: $("author-breadcrumb"),
+    authorTitle: $("author-title"),
+    authorSubtitle: $("author-subtitle"),
+    authorKpis: $("author-kpis"),
+    authorGraphWrap: $("author-graph-wrap"),
+    authorGraphSvg: $("author-graph-svg"),
+    authorCoauthorsStrip: $("author-coauthors-strip"),
+    authorPapersList: $("author-papers-list"),
+    paperAuthorsBar: $("paper-authors-bar"),
+    paperCorrectionBanner: $("paper-correction-banner"),
     areaRoom: $("area-room"),
     areaBreadcrumb: $("area-breadcrumb"),
     areaTitle: $("area-title"),
@@ -169,11 +206,21 @@
     forceFeed: false,
     query: "",
     lab: "",
+    repo: "",
     area: "",
     subarea: "",
     kind: "",
     megaOnly: false,
     carriersOnly: false,
+    correctionsOnly: false,
+    authorNorm: "",
+    dirTab: "areas",
+    showAllAreas: false,
+    repoDirLab: "",
+    repoDirQuery: "",
+    authorsQuery: "",
+    authorsList: [],
+    authorsTotal: 0,
     sort: "relevance",
     offset: 0,
     hits: [],
@@ -857,7 +904,9 @@
       renderFacets();
       syncDebugState();
 
-      if (state.query || state.lab || state.kind || state.megaOnly || state.carriersOnly || state.forceFeed) {
+      if (state.authorNorm) {
+        await enterAuthorRoom(state.authorNorm, { skipUrlSync: true });
+      } else if (state.query || state.lab || state.repo || state.kind || state.megaOnly || state.carriersOnly || state.correctionsOnly || state.forceFeed) {
         updateWorkspaceView();
         await runSearch({ resetOffset: true });
       } else if (state.area) {
@@ -865,6 +914,9 @@
       } else {
         updateWorkspaceView();
         renderAtlasView();
+        if (state.dirTab !== "areas") {
+          switchDirectoryTab(state.dirTab);
+        }
       }
       // Non-blocking best-effort enrichment
       enrichFromGitHubReleaseBestEffort();
@@ -879,18 +931,26 @@
   // --- Search & Facets ---
 
   function hasActiveFilters() {
-    return Boolean(state.lab || state.area || state.subarea || state.kind || state.megaOnly || state.carriersOnly || state.sort !== "relevance");
+    return Boolean(state.lab || state.repo || state.area || state.subarea || state.kind || state.megaOnly || state.carriersOnly || state.correctionsOnly || state.sort !== "relevance");
   }
 
   function isAtlasLandingMode() {
-    return !state.query && !state.lab && !state.area && !state.subarea && !state.kind && !state.megaOnly && !state.carriersOnly && !state.forceFeed;
+    return !state.query && !state.lab && !state.repo && !state.area && !state.subarea && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.forceFeed;
   }
 
   function isAreaRoomMode() {
-    return Boolean(state.area) && !state.query && !state.lab && !state.kind && !state.megaOnly && !state.carriersOnly;
+    return Boolean(state.area) && !state.query && !state.lab && !state.repo && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm;
   }
 
   function updateWorkspaceView() {
+    if (state.authorNorm) {
+      dom.atlasView.hidden = true;
+      dom.areaRoom.hidden = true;
+      dom.feedView.hidden = true;
+      if (dom.authorRoom) dom.authorRoom.hidden = false;
+      return;
+    }
+    if (dom.authorRoom) dom.authorRoom.hidden = true;
     if (isAtlasLandingMode()) {
       dom.atlasView.hidden = false;
       dom.areaRoom.hidden = true;
@@ -919,6 +979,12 @@
       else url.searchParams.delete("q");
       if (state.lab) url.searchParams.set("lab", state.lab);
       else url.searchParams.delete("lab");
+      if (state.repo) url.searchParams.set("repo", state.repo);
+      else url.searchParams.delete("repo");
+      if (state.correctionsOnly) url.searchParams.set("corrections", "1");
+      else url.searchParams.delete("corrections");
+      if (state.authorNorm) url.searchParams.set("author", state.authorNorm);
+      else url.searchParams.delete("author");
       if (state.area) url.searchParams.set("area", state.area);
       else url.searchParams.delete("area");
       if (state.subarea) url.searchParams.set("subarea", state.subarea);
@@ -967,11 +1033,13 @@
         op: "search",
         q: state.query,
         lab: state.lab,
+        repo: state.repo,
         area: state.area,
         subarea: state.subarea,
         kind: state.kind,
         megaOnly: state.megaOnly,
         carriersOnly: state.carriersOnly,
+        correctionsOnly: state.correctionsOnly,
         sort: state.sort,
         limit: PAGE_SIZE,
         offset: state.offset
@@ -1050,6 +1118,26 @@
         });
         dom.labFacets.appendChild(btn);
       }
+    }
+
+    const allRepos = Array.isArray(state.manifest?.repos) ? state.manifest.repos : [];
+    if (dom.repoFacetGroup && dom.repoSelect) {
+      dom.repoFacetGroup.hidden = allRepos.length <= 1;
+      if (dom.repoSelect.options.length <= 1 && allRepos.length > 0) {
+        for (const r of allRepos) {
+          const opt = document.createElement("option");
+          opt.value = r.repo;
+          opt.textContent = `${r.repo} (${formatInt(r.decls)})`;
+          dom.repoSelect.appendChild(opt);
+        }
+      }
+      dom.repoSelect.value = state.repo || "";
+    }
+    const corrCount = Number(state.manifest?.correction_count || 0);
+    if (dom.correctionsFacetGroup && dom.toggleCorrections && dom.countCorrections) {
+      dom.correctionsFacetGroup.hidden = corrCount === 0 && !state.correctionsOnly;
+      dom.toggleCorrections.checked = state.correctionsOnly;
+      dom.countCorrections.textContent = formatInt(corrCount);
     }
 
     // Declaration kinds
@@ -1490,18 +1578,32 @@
       dom.atlasSpotlightSection.hidden = true;
     }
 
-    // 2. 30 Mathematical Areas Atlas Grid
+    // 2. Mathematical Areas Atlas Grid (sorted by count; bounded initial view + Show All)
     const areas = Array.isArray(atlas.areas) ? atlas.areas : [];
     const totalPapers = areas.reduce((s, a) => s + (Number(a.papers) || 0), 0);
-    const totalMegas = areas.reduce((s, a) => s + (Number(a.megatheorems) || 0), 0);
+    const totalRepos = Array.isArray(state.manifest?.repos) ? state.manifest.repos.length : 0;
+    const totalAuthors = Number(state.manifest?.author_count || 0);
+    const totalCorr = Number(state.manifest?.correction_count || 0);
+    if (dom.dirCountAreas) dom.dirCountAreas.textContent = formatInt(areas.length);
+    if (dom.dirCountRepos) dom.dirCountRepos.textContent = formatInt(totalRepos);
+    if (dom.dirCountAuthors) dom.dirCountAuthors.textContent = totalAuthors > 0 ? formatInt(totalAuthors) : "";
+    if (dom.dirCountCorrections) dom.dirCountCorrections.textContent = totalCorr > 0 ? formatInt(totalCorr) : "";
+
     const summaryParts = [`${formatInt(areas.length)} areas`];
     if (totalPapers > 0) summaryParts.push(`${formatInt(totalPapers)} papers`);
-    if (totalMegas > 0) summaryParts.push(`${formatInt(totalMegas)} megatheorems`);
     dom.atlasAreasSummary.textContent = summaryParts.join(" \u00b7 ");
+
+    const areaCap = state.showAllAreas ? areas.length : 18;
+    const visibleAreas = areas.slice(0, areaCap);
+    if (dom.atlasAreasMoreWrap && dom.atlasAreasMoreBtn) {
+      const remaining = areas.length - visibleAreas.length;
+      dom.atlasAreasMoreWrap.hidden = remaining <= 0;
+      dom.atlasAreasMoreBtn.textContent = `Show all ${formatInt(areas.length)} areas (+${formatInt(remaining)} more)`;
+    }
 
     dom.atlasAreasGrid.textContent = "";
     const gridFrag = document.createDocumentFragment();
-    for (const area of areas) {
+    for (const area of visibleAreas) {
       const card = document.createElement("article");
       card.className = "atlas-area-card";
       card.tabIndex = 0;
@@ -2117,11 +2219,51 @@
     }
 
     dom.drawerTitle.textContent = paper?.title || paper?.doi || paper?.id || "Formalized Paper";
-    const authorLine = [
-      Array.isArray(paper?.authors) ? paper.authors.join(", ") : (paper?.authors || ""),
-      paper?.year ? String(paper.year) : ""
-    ].filter(Boolean).join(" \u00b7 ");
+    const authorStr = Array.isArray(paper?.authors) ? paper.authors.join(", ") : (paper?.authors || "");
+    const authorLine = [authorStr, paper?.year ? String(paper.year) : ""].filter(Boolean).join(" \u00b7 ");
     dom.drawerBreadcrumb.textContent = authorLine;
+
+    if (dom.paperAuthorsBar) {
+      dom.paperAuthorsBar.textContent = "";
+      const authorNames = authorStr
+        .replace(/;/g, ",")
+        .replace(/\s+and\s+/gi, ", ")
+        .split(",")
+        .map(s => s.trim())
+        .filter(s => s.length >= 3 && !/^(google deepmind|deepmind|openai|anthropic|axiom|et al\.?)$/i.test(s));
+      if (authorNames.length > 0) {
+        dom.paperAuthorsBar.hidden = false;
+        for (const aName of authorNames.slice(0, 12)) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "badge badge--clickable";
+          btn.textContent = aName;
+          btn.title = `Explore papers & co-author graph for ${aName}`;
+          btn.addEventListener("click", () => {
+            closeInspector();
+            enterAuthorRoom(aName.toLowerCase().replace(/\s+/g, " "));
+          });
+          dom.paperAuthorsBar.appendChild(btn);
+        }
+      } else {
+        dom.paperAuthorsBar.hidden = true;
+      }
+    }
+
+    if (dom.paperCorrectionBanner) {
+      if (paper?.has_correction) {
+        dom.paperCorrectionBanner.hidden = false;
+        dom.paperCorrectionBanner.textContent = "";
+        const strong = document.createElement("strong");
+        strong.textContent = "Lean Formalization Note / Correction: ";
+        dom.paperCorrectionBanner.append(
+          strong,
+          document.createTextNode(paper.correction_note || "Formalization README documents statement discrepancies or minor corrections relative to the published paper.")
+        );
+      } else {
+        dom.paperCorrectionBanner.hidden = true;
+      }
+    }
 
     const extUrl = normalizeRefUrl(paper);
     if (extUrl) {
@@ -2442,10 +2584,15 @@
     }
     dom.drawerSourceStatus.textContent = "Loading Lean 4 source from GitHub\u2026";
 
-    const cacheKey = `${commit}:${hit.file}`;
+    const repoSlug = hit.repo || "google-deepmind/formal-papers";
+    const repoMeta = Array.isArray(state.manifest?.repos)
+      ? state.manifest.repos.find(r => r.repo === repoSlug)
+      : null;
+    const rawRef = repoMeta?.commit_sha || repoMeta?.branch || "main";
+    const cacheKey = `${repoSlug}@${rawRef}:${hit.file}`;
     let text = sourceCache.get(cacheKey);
     if (text === undefined) {
-      const rawUrl = `https://raw.githubusercontent.com/snissn/formal-papers/${commit}/${hit.file}`;
+      const rawUrl = `https://raw.githubusercontent.com/${repoSlug}/${rawRef}/${hit.file}`;
       try {
         const resp = await fetch(rawUrl);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -3185,10 +3332,14 @@
   function resetAllFiltersAndSearch() {
     state.query = "";
     state.area = "";
+    state.lab = "";
+    state.repo = "";
     state.subarea = "";
     state.kind = "";
     state.megaOnly = false;
     state.carriersOnly = false;
+    state.correctionsOnly = false;
+    state.authorNorm = "";
     state.forceFeed = false;
     state.sort = "relevance";
     dom.searchInput.value = "";
@@ -3337,11 +3488,19 @@
   });
 
   dom.resetFiltersBtn.addEventListener("click", () => {
+    state.lab = "";
+    state.repo = "";
     state.area = "";
+    state.correctionsOnly = false;
+    state.authorNorm = "";
+    state.lab = "";
+    state.repo = "";
     state.subarea = "";
     state.kind = "";
     state.megaOnly = false;
     state.carriersOnly = false;
+    state.correctionsOnly = false;
+    state.authorNorm = "";
     state.forceFeed = false;
     state.sort = "relevance";
     syncUrlQuery();
@@ -3580,6 +3739,472 @@
   if (initialKind) {
     state.kind = initialKind;
   }
+  // --- Directory Tabs (Areas, Sources & Repos, Authors & Collaboration Graph, Lean Corrections) ---
+
+  function switchDirectoryTab(tab) {
+    if (tab === "corrections") {
+      state.dirTab = "areas";
+      state.authorNorm = "";
+      state.correctionsOnly = true;
+      state.forceFeed = true;
+      syncUrlQuery();
+      updateWorkspaceView();
+      runSearch({ resetOffset: true });
+      return;
+    }
+    state.dirTab = tab || "areas";
+    const tabs = [
+      [dom.dirTabAreas, "areas", dom.atlasAreasSection],
+      [dom.dirTabRepos, "repos", dom.directoryReposSection],
+      [dom.dirTabAuthors, "authors", dom.directoryAuthorsSection]
+    ];
+    for (const [btn, key, sec] of tabs) {
+      const active = state.dirTab === key;
+      if (btn) {
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", String(active));
+      }
+      if (sec) sec.hidden = !active;
+    }
+    if (dom.atlasSpotlightSection) {
+      dom.atlasSpotlightSection.hidden = state.dirTab !== "areas" || !(state.atlas?.featured?.length > 0);
+    }
+    if (state.dirTab === "repos") {
+      renderReposDirectory();
+    } else if (state.dirTab === "authors") {
+      loadAuthorsDirectory({ reset: true });
+    }
+  }
+
+  function renderReposDirectory() {
+    if (!dom.directoryReposGrid) return;
+    const repos = Array.isArray(state.manifest?.repos) ? state.manifest.repos : [];
+    const labs = Array.isArray(state.manifest?.labs) ? state.manifest.labs : [];
+
+    if (dom.repoLabPills) {
+      dom.repoLabPills.textContent = "";
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "facet-chip" + (!state.repoDirLab ? " is-active" : "");
+      allBtn.textContent = `All sources (${repos.length} repos)`;
+      allBtn.addEventListener("click", () => {
+        state.repoDirLab = "";
+        renderReposDirectory();
+      });
+      dom.repoLabPills.appendChild(allBtn);
+      for (const l of labs) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "facet-chip" + (state.repoDirLab === l.name ? " is-active" : "");
+        b.textContent = `${l.name} (${formatInt(l.count)})`;
+        b.addEventListener("click", () => {
+          state.repoDirLab = state.repoDirLab === l.name ? "" : l.name;
+          renderReposDirectory();
+        });
+        dom.repoLabPills.appendChild(b);
+      }
+    }
+
+    const q = (state.repoDirQuery || "").toLowerCase().trim();
+    const filtered = repos.filter(r => {
+      if (state.repoDirLab && r.lab !== state.repoDirLab) return false;
+      if (!q) return true;
+      return (r.repo || "").toLowerCase().includes(q) ||
+        (r.lab || "").toLowerCase().includes(q) ||
+        (r.description || "").toLowerCase().includes(q);
+    });
+
+    dom.directoryReposGrid.textContent = "";
+    const frag = document.createDocumentFragment();
+    for (const r of filtered) {
+      const card = document.createElement("article");
+      card.className = "atlas-area-card";
+      card.tabIndex = 0;
+
+      const head = document.createElement("div");
+      head.className = "atlas-area-head";
+      const title = document.createElement("h3");
+      title.className = "atlas-area-title";
+      title.textContent = r.repo;
+      const arrow = document.createElement("span");
+      arrow.className = "atlas-area-arrow";
+      arrow.textContent = "\u2192";
+      head.append(title, arrow);
+
+      const desc = document.createElement("p");
+      desc.className = "atlas-area-desc";
+      desc.textContent = `${r.lab}${r.description ? " \u00b7 " + r.description : ""}`;
+
+      const kpis = document.createElement("div");
+      kpis.className = "atlas-area-kpis tabular";
+      const bits = [`${formatInt(r.decls || 0)} decls`, `${formatInt(r.files || 0)} files`];
+      if (r.manuscripts > 0) bits.push(`${formatInt(r.manuscripts)} papers`);
+      kpis.textContent = bits.join(" \u00b7 ");
+
+      card.append(head, desc, kpis);
+      const openRepo = () => {
+        state.authorNorm = "";
+        state.lab = "";
+        state.repo = r.repo;
+        state.area = "";
+        state.subarea = "";
+        state.forceFeed = true;
+        syncUrlQuery();
+        updateWorkspaceView();
+        runSearch({ resetOffset: true });
+      };
+      card.addEventListener("click", openRepo);
+      card.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRepo(); } });
+      frag.appendChild(card);
+    }
+    dom.directoryReposGrid.appendChild(frag);
+  }
+
+  let authorsOffset = 0;
+  async function loadAuthorsDirectory({ reset = true } = {}) {
+    if (!state.ready || !dom.directoryAuthorsGrid) return;
+    if (reset) {
+      authorsOffset = 0;
+      state.authorsList = [];
+      dom.directoryAuthorsGrid.innerHTML = '<div class="search-loading-state">Loading authors directory&hellip;</div>';
+    }
+    try {
+      const res = await rpc({ op: "authors", q: state.authorsQuery, limit: 48, offset: authorsOffset });
+      const batch = Array.isArray(res?.authors) ? res.authors : [];
+      state.authorsTotal = typeof res?.total === "number" ? res.total : batch.length;
+      state.authorsList = reset ? batch : state.authorsList.concat(batch);
+      authorsOffset = state.authorsList.length;
+
+      dom.directoryAuthorsGrid.textContent = "";
+      if (state.authorsList.length === 0) {
+        dom.directoryAuthorsGrid.innerHTML = '<div class="search-loading-state">No matching authors found.</div>';
+        if (dom.authorsMoreWrap) dom.authorsMoreWrap.hidden = true;
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const a of state.authorsList) {
+        const card = document.createElement("article");
+        card.className = "atlas-area-card";
+        card.tabIndex = 0;
+
+        const head = document.createElement("div");
+        head.className = "atlas-area-head";
+        const title = document.createElement("h3");
+        title.className = "atlas-area-title";
+        title.textContent = a.name;
+        const arrow = document.createElement("span");
+        arrow.className = "atlas-area-arrow";
+        arrow.textContent = "\u2192";
+        head.append(title, arrow);
+
+        const desc = document.createElement("p");
+        desc.className = "atlas-area-desc";
+        const areaStr = Array.isArray(a.top_areas) && a.top_areas.length > 0 ? a.top_areas.join(" \u00b7 ") : "Mathematics";
+        const yrs = a.year_min && a.year_max ? (a.year_min === a.year_max ? ` (${a.year_min})` : ` (${a.year_min}\u2013${a.year_max})`) : "";
+        desc.textContent = areaStr + yrs;
+
+        const kpis = document.createElement("div");
+        kpis.className = "atlas-area-kpis tabular";
+        const bits = [`${formatInt(a.papers)} ${a.papers === 1 ? "paper" : "papers"}`, `${formatInt(a.coauthors_count || 0)} co-authors`];
+        if (a.corrections > 0) bits.push(`${formatInt(a.corrections)} Lean corrections`);
+        kpis.textContent = bits.join(" \u00b7 ");
+
+        card.append(head, desc, kpis);
+        const openA = () => enterAuthorRoom(a.norm);
+        card.addEventListener("click", openA);
+        card.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openA(); } });
+        frag.appendChild(card);
+      }
+      dom.directoryAuthorsGrid.appendChild(frag);
+      if (dom.authorsMoreWrap && dom.authorsMoreBtn) {
+        const rem = state.authorsTotal - state.authorsList.length;
+        dom.authorsMoreWrap.hidden = rem <= 0;
+        dom.authorsMoreBtn.textContent = `Load more authors (${formatInt(rem)} remaining)`;
+      }
+    } catch (_) {
+      dom.directoryAuthorsGrid.innerHTML = '<div class="search-loading-state">Authors index is building — try searching by author name in the search bar above.</div>';
+    }
+  }
+
+  function renderCoauthorGraphSVG(author) {
+    if (!dom.authorGraphSvg) return;
+    const coauthors = Array.isArray(author.coauthors) ? author.coauthors.slice(0, 14) : [];
+    dom.authorGraphSvg.textContent = "";
+    if (coauthors.length === 0) return;
+
+    const W = 720, H = 260, cx = W / 2, cy = H / 2;
+    const rx = 250, ry = 95;
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", `Co-author collaboration graph for ${author.name}`);
+
+    coauthors.forEach((co, idx) => {
+      const angle = (2 * Math.PI * idx) / coauthors.length - Math.PI / 2;
+      const x = cx + Math.cos(angle) * rx;
+      const y = cy + Math.sin(angle) * ry;
+
+      const line = document.createElementNS(ns, "line");
+      line.setAttribute("x1", String(cx));
+      line.setAttribute("y1", String(cy));
+      line.setAttribute("x2", String(x));
+      line.setAttribute("y2", String(y));
+      line.setAttribute("stroke", "currentColor");
+      line.setAttribute("stroke-opacity", "0.28");
+      line.setAttribute("stroke-width", String(Math.min(4, 1 + (co.shared_papers || 1))));
+      svg.appendChild(line);
+
+      const g = document.createElementNS(ns, "g");
+      g.style.cursor = "pointer";
+      g.addEventListener("click", () => enterAuthorRoom(co.norm));
+
+      const circle = document.createElementNS(ns, "circle");
+      circle.setAttribute("cx", String(x));
+      circle.setAttribute("cy", String(y));
+      circle.setAttribute("r", String(Math.min(13, 6 + (co.shared_papers || 1) * 1.5)));
+      circle.setAttribute("fill", "var(--surface, #fff)");
+      circle.setAttribute("stroke", "var(--accent, #2e6f40)");
+      circle.setAttribute("stroke-width", "2");
+
+      const label = document.createElementNS(ns, "text");
+      label.setAttribute("x", String(x));
+      label.setAttribute("y", String(y + (y < cy ? -14 : 20)));
+      label.setAttribute("text-anchor", "middle");
+      label.setAttribute("font-size", "11");
+      label.setAttribute("fill", "currentColor");
+      label.textContent = co.name.length > 20 ? co.name.slice(0, 19) + "\u2026" : co.name;
+
+      g.append(circle, label);
+      svg.appendChild(g);
+    });
+
+    const centerCircle = document.createElementNS(ns, "circle");
+    centerCircle.setAttribute("cx", String(cx));
+    centerCircle.setAttribute("cy", String(cy));
+    centerCircle.setAttribute("r", "16");
+    centerCircle.setAttribute("fill", "var(--accent, #2e6f40)");
+    const centerLabel = document.createElementNS(ns, "text");
+    centerLabel.setAttribute("x", String(cx));
+    centerLabel.setAttribute("y", String(cy + 30));
+    centerLabel.setAttribute("text-anchor", "middle");
+    centerLabel.setAttribute("font-size", "12.5");
+    centerLabel.setAttribute("font-weight", "600");
+    centerLabel.setAttribute("fill", "currentColor");
+    centerLabel.textContent = author.name;
+    svg.append(centerCircle, centerLabel);
+
+    dom.authorGraphSvg.appendChild(svg);
+  }
+
+  async function enterAuthorRoom(norm, { skipUrlSync = false } = {}) {
+    if (!norm || !dom.authorRoom) return;
+    state.authorNorm = norm;
+    state.query = "";
+    dom.searchInput.value = "";
+    updateClearButton();
+    if (!skipUrlSync) syncUrlQuery();
+    updateWorkspaceView();
+
+    dom.authorTitle.textContent = "Loading author\u2026";
+    dom.authorSubtitle.textContent = "";
+    dom.authorKpis.textContent = "";
+    dom.authorGraphWrap.hidden = true;
+    dom.authorPapersList.innerHTML = '<div class="search-loading-state">Loading formalized papers &amp; co-author graph&hellip;</div>';
+
+    try {
+      const res = await rpc({ op: "authorDetail", norm });
+      const author = res?.author;
+      if (!author) throw new Error("Author not found");
+
+      dom.authorBreadcrumb.textContent = "";
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "crumb-chip";
+      backBtn.textContent = "\u2190 All Authors";
+      backBtn.addEventListener("click", () => {
+        state.authorNorm = "";
+        state.dirTab = "authors";
+        syncUrlQuery();
+        updateWorkspaceView();
+        renderAtlasView();
+        switchDirectoryTab("authors");
+      });
+      dom.authorBreadcrumb.append(backBtn, document.createTextNode(` \u00b7 ${author.name}`));
+
+      dom.authorTitle.textContent = author.name;
+      const topAreas = (author.areas || []).slice(0, 4).map(a => `${a.name} (${a.count})`).join(" \u00b7 ");
+      dom.authorSubtitle.textContent = topAreas || "Formalized mathematics author";
+
+      dom.authorKpis.textContent = "";
+      const kpis = [
+        `${formatInt((author.papers || []).length)} papers`,
+        `${formatInt(author.total_decls || 0)} decls`,
+        `${formatInt((author.coauthors || []).length)} co-authors`
+      ];
+      if (author.corrections > 0) kpis.push(`${formatInt(author.corrections)} Lean corrections`);
+      for (const k of kpis) {
+        const sp = document.createElement("span");
+        sp.className = "kpi-pill";
+        sp.textContent = k;
+        dom.authorKpis.appendChild(sp);
+      }
+
+      const coauthors = Array.isArray(author.coauthors) ? author.coauthors : [];
+      if (coauthors.length > 0) {
+        dom.authorGraphWrap.hidden = false;
+        renderCoauthorGraphSVG(author);
+        dom.authorCoauthorsStrip.textContent = "";
+        for (const co of coauthors) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "facet-chip";
+          b.textContent = `${co.name} (${co.shared_papers})`;
+          b.addEventListener("click", () => enterAuthorRoom(co.norm));
+          dom.authorCoauthorsStrip.appendChild(b);
+        }
+      } else {
+        dom.authorGraphWrap.hidden = true;
+      }
+
+      dom.authorPapersList.textContent = "";
+      const papers = Array.isArray(author.papers) ? author.papers : [];
+      if (papers.length === 0) {
+        dom.authorPapersList.innerHTML = '<div class="search-loading-state">No formalized papers found for this author.</div>';
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const p of papers) {
+        const card = document.createElement("article");
+        card.className = "result-card";
+        card.tabIndex = 0;
+
+        const top = document.createElement("div");
+        top.className = "card-top";
+        const badges = document.createElement("div");
+        badges.className = "card-badges";
+        badges.appendChild(makeBadge("Formalized Paper", "badge--lab"));
+        if (p.area) badges.appendChild(makeBadge(p.area, "badge--kind-theorem"));
+        if (p.has_correction) badges.appendChild(makeBadge("Lean Correction", "badge--correction"));
+        top.appendChild(badges);
+        if (p.year) {
+          const yr = document.createElement("span");
+          yr.className = "card-location tabular";
+          yr.textContent = String(p.year);
+          top.appendChild(yr);
+        }
+
+        const titleEl = document.createElement("h3");
+        titleEl.className = "card-name";
+        titleEl.textContent = p.title || p.id;
+
+        const metaEl = document.createElement("p");
+        metaEl.className = "card-doc";
+        metaEl.textContent = [p.authors, `${formatInt(p.decls || 0)} declarations`, p.repo].filter(Boolean).join(" \u00b7 ");
+
+        card.append(top, titleEl, metaEl);
+        if (p.correction_note) {
+          const noteEl = document.createElement("p");
+          noteEl.className = "paper-correction-banner";
+          noteEl.textContent = p.correction_note;
+          card.appendChild(noteEl);
+        }
+        const openP = () => openPaperDossier(p.id, p);
+        card.addEventListener("click", openP);
+        card.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openP(); } });
+        frag.appendChild(card);
+      }
+      dom.authorPapersList.appendChild(frag);
+    } catch (_) {
+      // Fallback: run a normal text search for the author's name if not in top-3000 author directory.
+      state.authorNorm = "";
+      state.query = norm;
+      dom.searchInput.value = norm;
+      updateClearButton();
+      syncUrlQuery();
+      updateWorkspaceView();
+      runSearch({ resetOffset: true });
+    }
+  }
+
+  // Wire Directory, Repo Filter, Corrections Filter, and Agent Skill Copy Controls
+  for (const btn of [dom.dirTabAreas, dom.dirTabRepos, dom.dirTabAuthors, dom.dirTabCorrections]) {
+    if (!btn) continue;
+    btn.addEventListener("click", () => switchDirectoryTab(btn.dataset.dirTab));
+  }
+  if (dom.atlasAreasMoreBtn) {
+    dom.atlasAreasMoreBtn.addEventListener("click", () => {
+      state.showAllAreas = true;
+      renderAtlasView();
+    });
+  }
+  if (dom.repoDirFilter) {
+    dom.repoDirFilter.addEventListener("input", () => {
+      state.repoDirQuery = dom.repoDirFilter.value || "";
+      renderReposDirectory();
+    });
+  }
+  if (dom.authorDirFilter) {
+    let authorTimer = null;
+    dom.authorDirFilter.addEventListener("input", () => {
+      state.authorsQuery = dom.authorDirFilter.value || "";
+      clearTimeout(authorTimer);
+      authorTimer = setTimeout(() => loadAuthorsDirectory({ reset: true }), 180);
+    });
+  }
+  if (dom.authorsMoreBtn) {
+    dom.authorsMoreBtn.addEventListener("click", () => loadAuthorsDirectory({ reset: false }));
+  }
+  if (dom.repoSelect) {
+    dom.repoSelect.addEventListener("change", () => {
+      state.authorNorm = "";
+      state.repo = dom.repoSelect.value || "";
+      state.forceFeed = Boolean(state.repo);
+      syncUrlQuery();
+      updateWorkspaceView();
+      runSearch({ resetOffset: true });
+    });
+  }
+  if (dom.toggleCorrections) {
+    dom.toggleCorrections.addEventListener("change", () => {
+      state.authorNorm = "";
+      state.correctionsOnly = dom.toggleCorrections.checked;
+      state.forceFeed = state.correctionsOnly;
+      syncUrlQuery();
+      updateWorkspaceView();
+      runSearch({ resetOffset: true });
+    });
+  }
+  if (dom.copySkillBtn) {
+    dom.copySkillBtn.addEventListener("click", async () => {
+      const prompt = "Read https://math.treedb.dev/SKILL.md and use the Frontier Math TreeDB object-store index (3.77M+ Lean 4 theorems, 24k+ formalized papers, authors & corrections) for mathematical research.";
+      try {
+        await navigator.clipboard.writeText(prompt);
+        dom.copySkillBtn.textContent = "Copied Skill Prompt \u2713";
+        setTimeout(() => { dom.copySkillBtn.textContent = "Copy Agent Skill Prompt"; }, 1800);
+      } catch (_) {}
+    });
+  }
+  if (dom.copyMcpBtn) {
+    dom.copyMcpBtn.addEventListener("click", async () => {
+      const snippet = `curl -L https://github.com/snissn/frontier-math/releases/download/treedb-index-latest/formal-papers-treedb.tar.gz -o /tmp/frontier-math.tar.gz && mkdir -p /tmp/frontier-math-db && tar -xzf /tmp/frontier-math.tar.gz -C /tmp/frontier-math-db && go run github.com/snissn/frontier-math/tools/treedb-index@latest query --db /tmp/frontier-math-db --q "Prime Geodesic Theorem"`;
+      try {
+        await navigator.clipboard.writeText(snippet);
+        dom.copyMcpBtn.textContent = "Copied CLI Snippet \u2713";
+        setTimeout(() => { dom.copyMcpBtn.textContent = "Copy CLI / Pack Snippet"; }, 1800);
+      } catch (_) {}
+    });
+  }
+
+  const initialRepo = initParams.get("repo") || "";
+  const initialAuthor = initParams.get("author") || "";
+  const initialCorrections = initParams.get("corrections") === "1";
+  const initialTab = initParams.get("tab") || "";
+  if (initialRepo) state.repo = initialRepo;
+  if (initialAuthor) state.authorNorm = initialAuthor.toLowerCase().trim();
+  if (initialCorrections) state.correctionsOnly = true;
+  if (initialTab && ["areas", "repos", "authors"].includes(initialTab)) state.dirTab = initialTab;
+
   if (initialArea) {
     state.area = initialArea;
     state.subarea = initialSubarea;
