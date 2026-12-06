@@ -1,0 +1,59 @@
+{
+  "title": "Frontier AI Lab Formal Math",
+  "description": "Machine-checked Lean 4 formalizations and mathematical manuscripts released by frontier AI laboratories.",
+  "sources": [
+    {
+      "id": "deepmind-formal-papers",
+      "lab": "Google DeepMind",
+      "repo": "google-deepmind/formal-papers",
+      "branch": "main",
+      "mode": "deepmind-paperlib",
+      "description": "PaperLib Lean 4 formalizations of mathematical and computer science papers"
+    },
+    {
+      "id": "openai-math",
+      "lab": "OpenAI",
+      "repo": "openai/math",
+      "branch": "main",
+      "mode": "openai-math",
+      "description": "736 mathematical manuscripts (PDF/TeX) across 376 result families + Lean 4 formalizations"
+    },
+    {
+      "id": "anthropic-formal-math",
+      "lab": "Anthropic",
+      "repo": "anthropics/formal-math",
+      "branch": "main",
+      "mode": "anthropic-projects",
+      "description": "Self-contained Lean 4 paper formalizations (zeta23, lattices, eth, vp-vnp, 3sum-apsp, isp-hilbert-spaces)"
+    }
+  ],
+  "orgs": [
+    {
+      "org": "google-deepmind",
+      "lab": "Google DeepMind",
+      "mode": "deepmind-era-papers",
+      "name_prefix": "formal-papers-",
+      "max_decls_per_file": 4
+    },
+    {
+      "org": "AxiomMath",
+      "lab": "Axiom",
+      "mode": "axiom-paper",
+      "languages": ["Lean", "TeX"],
+      "exclude": [
+        "axiom-lean-engine",
+        "axle-mcp-server",
+        "axplorer",
+        "axolver",
+        "nanoda",
+        "lean-metrics",
+        "gdm-formal-conjectures",
+        "erdos-public",
+        "Putnam2025",
+        "IMO2026",
+        "LeanEval-solutions",
+        "PrimeNumberTheoremAnd"
+      ]
+    }
+  ]
+}
