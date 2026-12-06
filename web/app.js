@@ -111,10 +111,6 @@
     directoryAuthorsGrid: $("directory-authors-grid"),
     authorAreaFilter: $("author-area-filter"),
     authorDirFilter: $("author-dir-filter"),
-    drawerGraphSection: $("drawer-graph-section"),
-    drawerGraphContainer: $("drawer-graph-container"),
-    paperGraphSection: $("paper-graph-section"),
-    paperGraphContainer: $("paper-graph-container"),
     authorsMoreWrap: $("authors-more-wrap"),
     authorsMoreBtn: $("authors-more-btn"),
     authorRoom: $("author-room"),
@@ -144,14 +140,39 @@
     paperRoomSpineCount: $("paper-room-spine-count"),
     paperRoomSpineStatus: $("paper-room-spine-status"),
     paperRoomSpineList: $("paper-room-spine-list"),
+    declRoom: $("decl-room"),
+    declRoomRandomBar: $("decl-room-random-bar"),
+    declRoomRandomMeta: $("decl-room-random-meta"),
+    declRoomNextRandomBtn: $("decl-room-next-random-btn"),
+    declRoomBreadcrumb: $("decl-room-breadcrumb"),
+    declRoomBadges: $("decl-room-badges"),
+    declRoomTitle: $("decl-room-title"),
+    declRoomLocation: $("decl-room-location"),
+    declRoomGithubLink: $("decl-room-github-link"),
+    declRoomImportBar: $("decl-room-import-bar"),
+    declRoomImportCode: $("decl-room-import-code"),
+    declRoomCopyImport: $("decl-room-copy-import"),
+    declRoomSigSection: $("decl-room-sig-section"),
+    declRoomSignature: $("decl-room-signature"),
+    declRoomDocSection: $("decl-room-doc-section"),
+    declRoomDocstring: $("decl-room-docstring"),
+    declRoomRefsSection: $("decl-room-refs-section"),
+    declRoomRefsList: $("decl-room-refs-list"),
+    declRoomGraphSection: $("decl-room-graph-section"),
+    declRoomGraphContainer: $("decl-room-graph-container"),
+    declRoomSourceSection: $("decl-room-source-section"),
+    declRoomSourceFile: $("decl-room-source-file"),
+    declRoomSourceStatus: $("decl-room-source-status"),
+    declRoomSourceCode: $("decl-room-source-code"),
+    declRoomSiblingsSection: $("decl-room-siblings-section"),
+    declRoomSiblingsCount: $("decl-room-siblings-count"),
+    declRoomSiblingsList: $("decl-room-siblings-list"),
     repoHeaderCard: $("repo-header-card"),
     repoHeaderBadges: $("repo-header-badges"),
     repoHeaderTitle: $("repo-header-title"),
     repoHeaderDesc: $("repo-header-desc"),
     repoHeaderGhLink: $("repo-header-gh-link"),
     repoHeaderTabs: $("repo-header-tabs"),
-    paperAuthorsBar: $("paper-authors-bar"),
-    paperCorrectionBanner: $("paper-correction-banner"),
     areaRoom: $("area-room"),
     areaBreadcrumb: $("area-breadcrumb"),
     areaTitle: $("area-title"),
@@ -170,40 +191,6 @@
     emptyClearBtn: $("empty-clear-btn"),
     loadMoreWrap: $("load-more-wrap"),
     loadMoreBtn: $("load-more-btn"),
-    drawerBackdrop: $("drawer-backdrop"),
-    drawer: $("inspector-drawer"),
-    drawerClose: $("drawer-close"),
-    drawerBackPaperBtn: $("drawer-back-paper-btn"),
-    drawerBadges: $("drawer-badges"),
-    drawerTitle: $("drawer-title"),
-    drawerBreadcrumb: $("drawer-breadcrumb"),
-    drawerRandomBar: $("drawer-random-bar"),
-    drawerRandomMeta: $("drawer-random-meta"),
-    drawerNextRandomBtn: $("drawer-next-random-btn"),
-    drawerDeclBody: $("drawer-decl-body"),
-    drawerImportCode: $("drawer-import-code"),
-    drawerCopyImport: $("drawer-copy-import"),
-    drawerGithubLink: $("drawer-github-link"),
-    drawerSignature: $("drawer-signature"),
-    drawerDocSection: $("drawer-doc-section"),
-    drawerDocstring: $("drawer-docstring"),
-    drawerRefsSection: $("drawer-refs-section"),
-    drawerRefsList: $("drawer-refs-list"),
-    drawerSourceFile: $("drawer-source-file"),
-    drawerSourceStatus: $("drawer-source-status"),
-    drawerSourceCode: $("drawer-source-code"),
-    drawerSiblingsCount: $("drawer-siblings-count"),
-    drawerSiblingsList: $("drawer-siblings-list"),
-    drawerPaperBody: $("drawer-paper-body"),
-    paperDossierKpis: $("paper-dossier-kpis"),
-    paperDossierExtLink: $("paper-dossier-ext-link"),
-    paperModulesSection: $("paper-modules-section"),
-    paperModulesCount: $("paper-modules-count"),
-    paperModulesList: $("paper-modules-list"),
-    paperSpineSection: $("paper-spine-section"),
-    paperSpineCount: $("paper-spine-count"),
-    paperSpineStatus: $("paper-spine-status"),
-    paperSpineList: $("paper-spine-list"),
     opfsInspectorBtn: $("opfs-inspector-btn"),
     opfsBtnLabel: $("opfs-btn-label"),
     opfsBackdrop: $("opfs-backdrop"),
@@ -261,6 +248,7 @@
     correctionsOnly: false,
     authorNorm: "",
     paperId: "",
+    declId: 0,
     dirTab: "areas",
     areasPage: 0,
     authorsPage: 0,
@@ -283,10 +271,8 @@
     activeDecl: null,
     activePaper: null,
     returnToPaper: null,
-    drawerMode: "decl",
     randomMode: false,
-    lastRandomMeta: null,
-    drawerOpen: false
+    lastRandomMeta: null
   };
 
   const MAX_RANGE_EVENTS = 25;
@@ -591,6 +577,29 @@
       mathSpan.appendChild(document.createTextNode(s.slice(last).replace(/[{}]/g, "")));
     }
     container.appendChild(mathSpan);
+  }
+
+  // Safe DOM-node math title renderer supporting $$...$$, $...$, and \(...\)
+  // while preserving literal `*` and dashes in titles (never uses innerHTML).
+  function appendMathTitle(container, text) {
+    if (!container) return;
+    const str = String(text || "");
+    container.textContent = "";
+    if (!str) return;
+    const mathRe = /\$\$([^$\n]+?)\$\$|\$([^$\n]+?)\$|\\\(([^\n]+?)\\\)/g;
+    let last = 0;
+    let match;
+    while ((match = mathRe.exec(str)) !== null) {
+      if (match.index > last) {
+        container.appendChild(document.createTextNode(str.slice(last, match.index)));
+      }
+      const expr = match[1] !== undefined ? match[1] : (match[2] !== undefined ? match[2] : match[3]);
+      renderInlineMath(container, expr);
+      last = mathRe.lastIndex;
+    }
+    if (last < str.length) {
+      container.appendChild(document.createTextNode(str.slice(last)));
+    }
   }
 
   function appendFormattedDoc(container, text, query) {
@@ -953,7 +962,9 @@
       renderFacets();
       syncDebugState();
 
-      if (state.paperId) {
+      if (state.declId > 0) {
+        await openDeclRoomById(state.declId, { skipUrlSync: true });
+      } else if (state.paperId) {
         await openPaperDossier(state.paperId, null, { skipUrlSync: true });
       } else if (state.authorNorm) {
         await enterAuthorRoom(state.authorNorm, { skipUrlSync: true });
@@ -987,14 +998,24 @@
   }
 
   function isAtlasLandingMode() {
-    return !state.query && !state.lab && !state.repo && !state.area && !state.subarea && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.paperId && !state.forceFeed;
+    return !state.query && !state.lab && !state.repo && !state.area && !state.subarea && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.paperId && !state.declId && !state.activeDecl && !state.forceFeed;
   }
 
   function isAreaRoomMode() {
-    return Boolean(state.area) && !state.query && !state.lab && !state.repo && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.paperId;
+    return Boolean(state.area) && !state.query && !state.lab && !state.repo && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.paperId && !state.declId && !state.activeDecl;
   }
 
   function updateWorkspaceView() {
+    if ((state.declId > 0 || state.activeDecl) && dom.declRoom) {
+      dom.atlasView.hidden = true;
+      dom.areaRoom.hidden = true;
+      dom.feedView.hidden = true;
+      if (dom.authorRoom) dom.authorRoom.hidden = true;
+      if (dom.paperRoom) dom.paperRoom.hidden = true;
+      dom.declRoom.hidden = false;
+      return;
+    }
+    if (dom.declRoom) dom.declRoom.hidden = true;
     if (state.paperId && dom.paperRoom) {
       dom.atlasView.hidden = true;
       dom.areaRoom.hidden = true;
@@ -1049,6 +1070,8 @@
       else url.searchParams.delete("author");
       if (state.paperId) url.searchParams.set("paper", state.paperId);
       else url.searchParams.delete("paper");
+      if (state.declId > 0) url.searchParams.set("decl", String(state.declId));
+      else url.searchParams.delete("decl");
       if (state.area) url.searchParams.set("area", state.area);
       else url.searchParams.delete("area");
       if (state.subarea) url.searchParams.set("subarea", state.subarea);
@@ -1061,6 +1084,11 @@
 
   async function runSearch({ resetOffset = true } = {}) {
     if (!state.ready) return;
+    if (resetOffset && (state.declId > 0 || state.activeDecl)) {
+      state.declId = 0;
+      state.activeDecl = null;
+      syncUrlQuery();
+    }
     updateWorkspaceView();
     if (isAtlasLandingMode()) {
       renderFacets();
@@ -1441,7 +1469,11 @@
 
     const nameEl = document.createElement("h3");
     nameEl.className = "card-name";
-    appendLeanIdent(nameEl, hit.name || hit.short || "", spotlight ? "" : state.query);
+    if (hit.kind === "manuscript" && /\$|\\\(/u.test(String(hit.name || ""))) {
+      appendMathTitle(nameEl, hit.name || hit.short || "");
+    } else {
+      appendLeanIdent(nameEl, hit.name || hit.short || "", spotlight ? "" : state.query);
+    }
 
     const crumb = buildClickableBreadcrumb(hit);
     card.append(top, nameEl, crumb);
@@ -1477,29 +1509,29 @@
       card.appendChild(docP);
     }
 
-    card.addEventListener("click", () => {
+    const openHit = () => {
       if (selectable) setSelectedIndex(index, false);
-      openInspector(hit);
-    });
+      if (hit.kind === "manuscript" && Array.isArray(hit.refs) && hit.refs.length > 0 && hit.refs[0].paper_id) {
+        openPaperDossier(hit.refs[0].paper_id, {
+          id: hit.refs[0].paper_id,
+          title: hit.refs[0].title || hit.name,
+          authors: hit.refs[0].authors || hit.lab,
+          year: hit.refs[0].year || 0,
+          url: hit.refs[0].url || hit.url,
+          area: hit.area,
+          repo: hit.repo,
+          has_correction: hit.has_correction,
+          correction_note: hit.correction_note
+        });
+      } else {
+        openDeclRoom(hit, { fromPaper: state.paperId ? state.activePaper : null });
+      }
+    };
+    card.addEventListener("click", openHit);
     card.addEventListener("keydown", e => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        if (selectable) setSelectedIndex(index, false);
-        if (hit.kind === "manuscript" && Array.isArray(hit.refs) && hit.refs.length > 0 && hit.refs[0].paper_id) {
-          openPaperDossier(hit.refs[0].paper_id, {
-            id: hit.refs[0].paper_id,
-            title: hit.refs[0].title || hit.name,
-            authors: hit.refs[0].authors || hit.lab,
-            year: hit.refs[0].year || 0,
-            url: hit.refs[0].url || hit.url,
-            area: hit.area,
-            repo: hit.repo,
-            has_correction: hit.has_correction,
-            correction_note: hit.correction_note
-          });
-        } else {
-          openInspector(hit);
-        }
+        openHit();
       }
     });
 
@@ -1752,6 +1784,9 @@
   }
 
   async function enterAreaRoom(areaName, subareaName = "", tab = "decls", { skipUrlSync = false } = {}) {
+    state.declId = 0;
+    state.activeDecl = null;
+    state.paperId = "";
     state.query = "";
     state.kind = "";
     state.megaOnly = false;
@@ -2019,7 +2054,7 @@
 
         const title = document.createElement("h3");
         title.className = "paper-card-title";
-        title.textContent = paper.title || paper.doi || paper.id || "Formalized Paper";
+        appendMathTitle(title, paper.title || paper.doi || paper.id || "Formalized Paper");
 
         const meta = document.createElement("p");
         meta.className = "paper-card-meta";
@@ -2169,7 +2204,7 @@
       const elapsedMs = typeof res?.elapsedMs === "number" ? res.elapsedMs : (performance.now() - t0);
       recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);
       if (res?.decl) {
-        openInspector(res.decl, {
+        openDeclRoom(res.decl, {
           randomMeta: {
             elapsedMs,
             totalMegas: res.totalMegas || state.manifest?.megatheorem_count || 0,
@@ -2192,7 +2227,7 @@
         const pick = hits[Math.floor(Math.random() * hits.length)];
         const elapsedMs = performance.now() - t0;
         recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);
-        openInspector(pick, {
+        openDeclRoom(pick, {
           randomMeta: {
             elapsedMs,
             totalMegas: res.total || hits.length,
@@ -2218,11 +2253,14 @@
     });
   }
 
-  // Full-Page Paper Room (?paper=<id>) — replaces the cramped side drawer for papers!
+  // Full-Page Paper Room (?paper=<id>)
   async function openPaperDossier(paperId, fallbackPaper = null, { skipUrlSync = false } = {}) {
     if (!paperId) return;
     const seq = ++paperSeq;
-    closeInspector();
+    state.declId = 0;
+    state.activeDecl = null;
+    state.returnToPaper = null;
+    state.randomMode = false;
     state.paperId = paperId;
     state.activePaper = fallbackPaper || { id: paperId, title: paperId || "Formalized Paper" };
     if (!skipUrlSync) syncUrlQuery();
@@ -2243,6 +2281,7 @@
     let paper = state.activePaper;
     let decls = [];
     let total = 0;
+    let paperGraph = null;
 
     try {
       const res = await rpc({ op: "paper", paperId, limit: 120 });
@@ -2254,6 +2293,7 @@
       }
       decls = Array.isArray(res?.decls) ? res.decls : [];
       total = typeof res?.total === "number" ? res.total : decls.length;
+      paperGraph = res?.graph || null;
     } catch (_) {
       if (seq !== paperSeq) return;
       const q = (fallbackPaper?.doi || fallbackPaper?.title || paperId || "").slice(0, 64);
@@ -2267,7 +2307,7 @@
 
     state.activePaper = paper;
     renderPaperRoomHeader(paper, { total, decls });
-    renderPaperRoomBody(paper, decls, total);
+    renderPaperRoomBody(paper, decls, total, paperGraph);
   }
 
   function renderPaperRoomHeader(paper, loaded) {
@@ -2307,7 +2347,7 @@
       dom.paperRoomBadges.appendChild(makeBadge(sub, "badge--clickable"));
     }
 
-    dom.paperRoomTitle.textContent = paper?.title || paper?.doi || paper?.id || "Formalized Paper";
+    appendMathTitle(dom.paperRoomTitle, paper?.title || paper?.doi || paper?.id || "Formalized Paper");
     const authorStr = Array.isArray(paper?.authors) ? paper.authors.join(", ") : (paper?.authors || "");
     dom.paperRoomAuthorsLine.textContent = [authorStr, paper?.year ? String(paper.year) : "", paper?.repo || ""].filter(Boolean).join(" \u00b7 ");
 
@@ -2380,7 +2420,7 @@
     }
   }
 
-  function renderPaperRoomBody(paper, decls, total) {
+  function renderPaperRoomBody(paper, decls, total, paperGraph = null) {
     if (!dom.paperRoom) return;
     const modules = Array.isArray(paper?.modules) && paper.modules.length > 0
       ? paper.modules
@@ -2423,14 +2463,20 @@
     });
 
     if (dom.paperRoomGraphSection && dom.paperRoomGraphContainer && window.ProofBlueprintGraph) {
-      const pGraph = window.ProofBlueprintGraph.extractPaperBlueprintGraph(sorted);
-      if (pGraph && pGraph.nodes.length >= 2) {
-        dom.paperRoomGraphSection.hidden = false;
-        window.ProofBlueprintGraph.renderBlueprintDAG(dom.paperRoomGraphContainer, pGraph, {
-          onSelectNode: decl => openInspector(decl, { fromPaper: paper })
+      let pGraph = null;
+      if (paperGraph && typeof window.ProofBlueprintGraph.fromPrecomputedPaperGraph === "function") {
+        pGraph = window.ProofBlueprintGraph.fromPrecomputedPaperGraph(paperGraph, sorted);
+      } else {
+        pGraph = window.ProofBlueprintGraph.extractPaperBlueprintGraph(sorted);
+      }
+      if (pGraph && Array.isArray(pGraph.edges) && pGraph.edges.length > 0 && pGraph.nodes.length >= 2) {
+        const rendered = window.ProofBlueprintGraph.renderBlueprintDAG(dom.paperRoomGraphContainer, pGraph, {
+          onSelectNode: decl => openDeclRoom(decl, { fromPaper: paper })
         });
+        dom.paperRoomGraphSection.hidden = !rendered;
       } else {
         dom.paperRoomGraphSection.hidden = true;
+        dom.paperRoomGraphContainer.textContent = "";
       }
     }
 
@@ -2494,367 +2540,247 @@
     }
   }
 
-  async function openPaperDossierLegacyUnused(paperId, fallbackPaper = null) {
-    const seq = ++paperSeq;
-    state.drawerMode = "paper";
-    state.drawerOpen = true;
-    state.activePaper = fallbackPaper || { id: paperId, title: paperId || "Paper Dossier" };
-    state.returnToPaper = null;
+  // --- Full-Page Declaration Proof View (?decl=<id>) ---
+
+  function closeDeclRoom() {
+    if (!state.declId && !state.activeDecl) return;
+    if (dom.declRoomGraphContainer && typeof dom.declRoomGraphContainer._bpCloseFullscreen === "function") {
+      dom.declRoomGraphContainer._bpCloseFullscreen();
+    }
+    const backPaper = state.returnToPaper;
+    state.declId = 0;
+    state.activeDecl = null;
     state.randomMode = false;
+    state.lastRandomMeta = null;
+    state.returnToPaper = null;
 
-    dom.drawer.dataset.drawerMode = "paper";
-    dom.drawerBackdrop.hidden = false;
-    dom.drawer.hidden = false;
-    dom.body.style.overflow = "hidden";
-    dom.drawerBackPaperBtn.hidden = true;
-    dom.drawerRandomBar.hidden = true;
-    dom.drawerDeclBody.hidden = true;
-    dom.drawerPaperBody.hidden = false;
-
-    renderPaperDossierHeader(state.activePaper, null);
-    dom.paperModulesSection.hidden = true;
-    dom.paperSpineList.textContent = "";
-    dom.paperSpineCount.textContent = "\u2026";
-    dom.paperSpineStatus.hidden = false;
-    dom.paperSpineStatus.textContent = "Loading formalized theorem spine\u2026";
-    dom.drawerClose.focus();
-
-    const t0 = performance.now();
-    let paper = state.activePaper;
-    let decls = [];
-    let total = 0;
-
-    try {
-      const res = await rpc({ op: "paper", id: paperId, limit: 200 });
-      if (seq !== paperSeq) return;
-      const elapsedMs = typeof res?.elapsedMs === "number" ? res.elapsedMs : (performance.now() - t0);
-      recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);
-      if (res?.paper) {
-        paper = Object.assign({}, fallbackPaper || {}, res.paper);
-      }
-      decls = Array.isArray(res?.decls) ? res.decls : [];
-      total = typeof res?.total === "number" ? res.total : decls.length;
-    } catch (_) {
-      if (seq !== paperSeq) return;
-      // Fallback: search declarations matching paper title or DOI
-      const q = (fallbackPaper?.doi || fallbackPaper?.title || paperId || "").slice(0, 64);
-      if (q) {
-        const sr = await rpc({ op: "search", q, limit: 50, offset: 0 }).catch(() => null);
-        if (seq !== paperSeq) return;
-        decls = Array.isArray(sr?.hits) ? sr.hits : [];
-        total = typeof sr?.total === "number" ? sr.total : decls.length;
-      }
-    }
-
-    state.activePaper = paper;
-    renderPaperDossierHeader(paper, { total, decls });
-    renderPaperDossierBody(paper, decls, total);
-  }
-
-  function renderPaperDossierHeader(paper, loaded) {
-    dom.drawerBadges.textContent = "";
-    dom.drawerBadges.appendChild(makeBadge("Formalized Paper", "badge--mega"));
-    if (paper?.area) {
-      const areaBtn = document.createElement("button");
-      areaBtn.type = "button";
-      areaBtn.className = "badge badge--clickable";
-      areaBtn.textContent = paper.area;
-      areaBtn.addEventListener("click", () => {
-        closeInspector();
-        enterAreaRoom(paper.area, "", "decls");
-      });
-      dom.drawerBadges.appendChild(areaBtn);
-    }
-    const subs = Array.isArray(paper?.subareas) ? paper.subareas : [];
-    for (const sub of subs.slice(0, 3)) {
-      const subBtn = document.createElement("button");
-      subBtn.type = "button";
-      subBtn.className = "badge badge--clickable";
-      subBtn.textContent = sub;
-      subBtn.addEventListener("click", () => {
-        closeInspector();
-        enterAreaRoom(paper.area || "", sub, "decls");
-      });
-      dom.drawerBadges.appendChild(subBtn);
-    }
-
-    dom.drawerTitle.textContent = paper?.title || paper?.doi || paper?.id || "Formalized Paper";
-    const authorStr = Array.isArray(paper?.authors) ? paper.authors.join(", ") : (paper?.authors || "");
-    const authorLine = [authorStr, paper?.year ? String(paper.year) : ""].filter(Boolean).join(" \u00b7 ");
-    dom.drawerBreadcrumb.textContent = authorLine;
-
-    if (dom.paperAuthorsBar) {
-      dom.paperAuthorsBar.textContent = "";
-      const authorNames = authorStr
-        .replace(/;/g, ",")
-        .replace(/\s+and\s+/gi, ", ")
-        .split(",")
-        .map(s => s.trim())
-        .filter(s => s.length >= 3 && !/^(google deepmind|deepmind|openai|anthropic|axiom|et al\.?)$/i.test(s));
-      if (authorNames.length > 0) {
-        dom.paperAuthorsBar.hidden = false;
-        for (const aName of authorNames.slice(0, 12)) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "badge badge--clickable";
-          btn.textContent = aName;
-          btn.title = `Explore papers & co-author graph for ${aName}`;
-          btn.addEventListener("click", () => {
-            closeInspector();
-            enterAuthorRoom(aName.toLowerCase().replace(/\s+/g, " "));
-          });
-          dom.paperAuthorsBar.appendChild(btn);
-        }
+    if (backPaper && (backPaper.id || state.paperId)) {
+      const pid = backPaper.id || state.paperId;
+      if (state.paperId === pid && state.activePaper) {
+        syncUrlQuery();
+        updateWorkspaceView();
       } else {
-        dom.paperAuthorsBar.hidden = true;
+        openPaperDossier(pid, backPaper);
       }
-    }
-
-    if (dom.paperCorrectionBanner) {
-      if (paper?.has_correction) {
-        dom.paperCorrectionBanner.hidden = false;
-        dom.paperCorrectionBanner.textContent = "";
-        const strong = document.createElement("strong");
-        strong.textContent = "Lean Formalization Note / Correction: ";
-        dom.paperCorrectionBanner.append(
-          strong,
-          document.createTextNode(paper.correction_note || "Formalization README documents statement discrepancies or minor corrections relative to the published paper.")
-        );
-      } else {
-        dom.paperCorrectionBanner.hidden = true;
-      }
-    }
-
-    const extUrl = normalizeRefUrl(paper);
-    if (extUrl) {
-      dom.paperDossierExtLink.href = extUrl;
-      dom.paperDossierExtLink.hidden = false;
-    } else {
-      dom.paperDossierExtLink.hidden = true;
-    }
-
-    const declCount = loaded ? loaded.total : (paper?.decls || 0);
-    const megaCount = loaded
-      ? loaded.decls.filter(d => d.mega).length
-      : (paper?.megatheorems || 0);
-    const modCount = Array.isArray(paper?.modules) ? paper.modules.length : 0;
-
-    dom.paperDossierKpis.textContent = "";
-    const pills = [
-      `${formatInt(declCount)} declarations`,
-      `${formatInt(megaCount)} megatheorems`
-    ];
-    if (modCount > 0) pills.push(`${formatInt(modCount)} modules`);
-    for (const t of pills) {
-      const sp = document.createElement("span");
-      sp.className = "kpi-pill";
-      sp.textContent = t;
-      dom.paperDossierKpis.appendChild(sp);
-    }
-  }
-
-  function renderPaperDossierBody(paper, decls, total) {
-    // Formalized Modules
-    const modules = Array.isArray(paper?.modules) && paper.modules.length > 0
-      ? paper.modules
-      : Array.from(new Set(decls.map(d => d.module).filter(Boolean)));
-    dom.paperModulesList.textContent = "";
-    if (modules.length > 0) {
-      dom.paperModulesSection.hidden = false;
-      dom.paperModulesCount.textContent = formatInt(modules.length);
-      for (const mod of modules) {
-        const row = document.createElement("div");
-        row.className = "paper-module-row";
-        const nm = document.createElement("span");
-        nm.className = "paper-module-name";
-        nm.textContent = mod;
-        nm.title = mod;
-        const copyBtn = document.createElement("button");
-        copyBtn.type = "button";
-        copyBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
-        copyBtn.textContent = "Copy import";
-        copyBtn.addEventListener("click", async () => {
-          try {
-            await navigator.clipboard.writeText(`import ${mod}`);
-            copyBtn.textContent = "Copied!";
-            setTimeout(() => { copyBtn.textContent = "Copy import"; }, 1200);
-          } catch (_) {}
-        });
-        row.append(nm, copyBtn);
-        dom.paperModulesList.appendChild(row);
-      }
-    } else {
-      dom.paperModulesSection.hidden = true;
-    }
-
-    // Formalized Theorem Spine (megatheorems first, then structures/classes/defs/theorems)
-    const kindOrder = { structure: 1, class: 2, inductive: 3, def: 4, abbrev: 5, theorem: 6, lemma: 7 };
-    const sorted = decls.slice().sort((a, b) => {
-      if (Boolean(a.mega) !== Boolean(b.mega)) return a.mega ? -1 : 1;
-      const ka = kindOrder[String(a.kind || "").toLowerCase()] ?? 9;
-      const kb = kindOrder[String(b.kind || "").toLowerCase()] ?? 9;
-      if (ka !== kb) return ka - kb;
-      return String(a.name || "").localeCompare(String(b.name || ""));
-    });
-
-    // Paper Theorem Blueprint Graph (interactive DAG across the paper's Theorem Spine)
-    if (dom.paperGraphSection && dom.paperGraphContainer && window.ProofBlueprintGraph) {
-      const pGraph = window.ProofBlueprintGraph.extractPaperBlueprintGraph(sorted);
-      if (pGraph && pGraph.nodes.length >= 2) {
-        dom.paperGraphSection.hidden = false;
-        window.ProofBlueprintGraph.renderBlueprintDAG(dom.paperGraphContainer, pGraph, {
-          onSelectNode: decl => openInspector(decl, { fromPaper: paper })
-        });
-      } else {
-        dom.paperGraphSection.hidden = true;
-      }
-    }
-
-    dom.paperSpineCount.textContent = formatInt(total || sorted.length);
-    dom.paperSpineList.textContent = "";
-    if (sorted.length === 0) {
-      dom.paperSpineStatus.hidden = false;
-      dom.paperSpineStatus.textContent = "No linked declarations found for this paper in the current index.";
       return;
     }
-
-    dom.paperSpineStatus.hidden = true;
-    const frag = document.createDocumentFragment();
-    for (const d of sorted) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "spine-item" + (d.mega ? " spine-item--mega" : "");
-
-      const top = document.createElement("div");
-      top.className = "spine-item-top";
-      const badges = document.createElement("div");
-      badges.className = "card-badges";
-      const kk = String(d.kind || "decl").toLowerCase();
-      if (kk === "megatheorem") {
-        badges.appendChild(makeBadge("megatheorem", "badge--mega"));
+    if (state.paperId) {
+      if (state.activePaper) {
+        syncUrlQuery();
+        updateWorkspaceView();
       } else {
-        badges.appendChild(makeBadge(d.kind || "decl", `badge--kind-${kk}`));
-        if (d.mega) badges.appendChild(makeBadge("megatheorem", "badge--mega"));
+        openPaperDossier(state.paperId, null);
       }
-      const loc = document.createElement("span");
-      loc.className = "card-location tabular";
-      loc.textContent = d.line ? `L${d.line}` : "";
-      top.append(badges, loc);
-
-      const nm = document.createElement("div");
-      nm.className = "spine-item-name";
-      nm.textContent = d.name || d.short || "";
-
-      btn.append(top, nm);
-      if (d.doc) {
-        const docEl = document.createElement("div");
-        docEl.className = "spine-item-doc";
-        const snippet = d.doc.length > 140 ? d.doc.slice(0, 138).trimEnd() + "\u2026" : d.doc;
-        appendFormattedDoc(docEl, snippet, "");
-        btn.appendChild(docEl);
-      }
-
-      btn.addEventListener("click", () => {
-        openInspector(d, { fromPaper: paper });
-      });
-      frag.appendChild(btn);
+      return;
     }
-    dom.paperSpineList.appendChild(frag);
+    syncUrlQuery();
+    updateWorkspaceView();
+    if (isAtlasLandingMode()) renderAtlasView();
   }
 
-  function openInspector(hit, { fromPaper = null, randomMeta = null } = {}) {
-    if (!hit) return;
+  async function openDeclRoomById(declId, { skipUrlSync = false } = {}) {
+    const id = Number(declId);
+    if (!Number.isInteger(id) || id < 1) return;
     const seq = ++inspectSeq;
-    state.drawerMode = "decl";
+    state.declId = id;
+    state.activeDecl = { id, name: `Declaration #${id}` };
+    if (!skipUrlSync) syncUrlQuery();
+    updateWorkspaceView();
+    window.scrollTo({ top: 0 });
+
+    if (dom.declRoomRandomBar) dom.declRoomRandomBar.hidden = true;
+    if (dom.declRoomBreadcrumb) {
+      dom.declRoomBreadcrumb.textContent = "";
+      const backBtn = document.createElement("button");
+      backBtn.type = "button";
+      backBtn.className = "crumb-chip";
+      backBtn.textContent = state.paperId ? "\u2190 Back to Paper" : (state.authorNorm ? "\u2190 Back to Author" : "\u2190 Back to Directory");
+      backBtn.addEventListener("click", closeDeclRoom);
+      dom.declRoomBreadcrumb.appendChild(backBtn);
+    }
+    if (dom.declRoomBadges) dom.declRoomBadges.textContent = "";
+    if (dom.declRoomTitle) dom.declRoomTitle.textContent = "Loading declaration\u2026";
+    if (dom.declRoomLocation) dom.declRoomLocation.textContent = "";
+    if (dom.declRoomImportBar) dom.declRoomImportBar.hidden = true;
+    if (dom.declRoomSigSection) dom.declRoomSigSection.hidden = true;
+    if (dom.declRoomDocSection) dom.declRoomDocSection.hidden = true;
+    if (dom.declRoomRefsSection) dom.declRoomRefsSection.hidden = true;
+    if (dom.declRoomGraphSection) dom.declRoomGraphSection.hidden = true;
+    if (dom.declRoomSourceSection) dom.declRoomSourceSection.hidden = true;
+    if (dom.declRoomSiblingsSection) dom.declRoomSiblingsSection.hidden = true;
+
+    const t0 = performance.now();
+    try {
+      const res = await rpc({ op: "decl", declId: id });
+      if (seq !== inspectSeq) return;
+      const elapsedMs = typeof res?.elapsedMs === "number" ? res.elapsedMs : (performance.now() - t0);
+      recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);
+      if (res?.decl) {
+        openDeclRoom(res.decl, {
+          skipUrlSync: true,
+          preloadedSiblings: Array.isArray(res.moduleDecls) ? res.moduleDecls : null
+        });
+        return;
+      }
+      throw new Error("Declaration not found");
+    } catch (_) {
+      if (seq !== inspectSeq) return;
+      if (dom.declRoomTitle) dom.declRoomTitle.textContent = `Declaration #${id} unavailable`;
+      if (dom.declRoomLocation) {
+        dom.declRoomLocation.textContent = "This declaration could not be hydrated directly from the current index pack. Use Back to browse or search for the symbol name.";
+      }
+      if (dom.declRoomGithubLink) dom.declRoomGithubLink.hidden = true;
+    }
+  }
+
+  function openDeclRoom(hit, { fromPaper = null, randomMeta = null, skipUrlSync = false, preloadedSiblings = null } = {}) {
+    if (!hit || !dom.declRoom) return;
+    const seq = ++inspectSeq;
+    const numericId = Number(hit.id);
+    state.declId = Number.isInteger(numericId) && numericId > 0 ? numericId : 0;
     state.activeDecl = hit;
-    state.returnToPaper = fromPaper || null;
+    state.returnToPaper = fromPaper || (state.paperId ? state.activePaper : null);
     state.randomMode = Boolean(randomMeta);
     state.lastRandomMeta = randomMeta || null;
-    state.drawerOpen = true;
 
-    dom.drawer.dataset.drawerMode = "decl";
-    dom.drawerBackdrop.hidden = false;
-    dom.drawer.hidden = false;
-    dom.body.style.overflow = "hidden";
-    dom.drawerDeclBody.hidden = false;
-    dom.drawerPaperBody.hidden = true;
-    dom.drawerBackPaperBtn.hidden = !fromPaper;
+    if (!skipUrlSync) syncUrlQuery();
+    updateWorkspaceView();
+    window.scrollTo({ top: 0 });
 
-    if (randomMeta) {
-      dom.drawerRandomBar.hidden = false;
-      const parts = [];
-      if (typeof randomMeta.elapsedMs === "number") parts.push(`\u26a1 ${formatMs(randomMeta.elapsedMs)}`);
-      if (randomMeta.tele) {
-        if (randomMeta.tele.misses > 0) {
-          parts.push(`+${formatInt(randomMeta.tele.misses)}\u00d7 HTTP 206 (${formatIEC(randomMeta.tele.netBytes || 0, 0)})`);
-        } else if (randomMeta.tele.hits > 0) {
-          parts.push("OPFS HIT");
+    // Random Megatheorem discovery bar
+    if (dom.declRoomRandomBar) {
+      if (randomMeta) {
+        dom.declRoomRandomBar.hidden = false;
+        const parts = [];
+        if (typeof randomMeta.elapsedMs === "number") parts.push(`\u26a1 ${formatMs(randomMeta.elapsedMs)}`);
+        if (randomMeta.tele) {
+          if (randomMeta.tele.misses > 0) {
+            parts.push(`+${formatInt(randomMeta.tele.misses)}\u00d7 HTTP 206 (${formatIEC(randomMeta.tele.netBytes || 0, 0)})`);
+          } else if (randomMeta.tele.hits > 0) {
+            parts.push("OPFS HIT");
+          } else {
+            parts.push("INDEX LOCAL");
+          }
         } else {
-          parts.push("INDEX LOCAL");
+          parts.push("OPFS HIT");
         }
+        if (randomMeta.totalMegas > 0) {
+          parts.push(`${formatInt(randomMeta.totalMegas)} megatheorems`);
+        }
+        dom.declRoomRandomMeta.textContent = parts.join(" \u00b7 ");
       } else {
-        parts.push("OPFS HIT");
+        dom.declRoomRandomBar.hidden = true;
       }
-      if (randomMeta.totalMegas > 0) {
-        parts.push(`${formatInt(randomMeta.totalMegas)} megatheorems`);
-      }
-      dom.drawerRandomMeta.textContent = parts.join(" \u00b7 ");
+    }
+
+    // Back breadcrumb + Area/Subarea trail
+    dom.declRoomBreadcrumb.textContent = "";
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "crumb-chip";
+    if (state.returnToPaper || state.paperId) {
+      backBtn.textContent = "\u2190 Back to Paper";
+    } else if (state.authorNorm) {
+      backBtn.textContent = "\u2190 Back to Author";
+    } else if (state.area) {
+      backBtn.textContent = `\u2190 Back to ${humanizeArea(state.area)}`;
+    } else if (state.query || state.repo || state.lab || state.forceFeed) {
+      backBtn.textContent = "\u2190 Back to Results";
     } else {
-      dom.drawerRandomBar.hidden = true;
+      backBtn.textContent = "\u2190 Back to Directory";
+    }
+    backBtn.addEventListener("click", closeDeclRoom);
+    dom.declRoomBreadcrumb.appendChild(backBtn);
+
+    if (hit.area) {
+      dom.declRoomBreadcrumb.appendChild(document.createTextNode(" \u00b7 "));
+      const aBtn = document.createElement("button");
+      aBtn.type = "button";
+      aBtn.className = "crumb-chip";
+      aBtn.textContent = humanizeArea(hit.area);
+      aBtn.addEventListener("click", () => {
+        state.declId = 0;
+        state.activeDecl = null;
+        state.paperId = "";
+        state.authorNorm = "";
+        enterAreaRoom(hit.area, "", "decls");
+      });
+      dom.declRoomBreadcrumb.appendChild(aBtn);
+    }
+    if (hit.subarea) {
+      dom.declRoomBreadcrumb.appendChild(document.createTextNode(" \u00b7 "));
+      const sBtn = document.createElement("button");
+      sBtn.type = "button";
+      sBtn.className = "crumb-chip";
+      sBtn.textContent = hit.subarea;
+      sBtn.addEventListener("click", () => {
+        state.declId = 0;
+        state.activeDecl = null;
+        state.paperId = "";
+        state.authorNorm = "";
+        enterAreaRoom(hit.area || "", hit.subarea, "decls");
+      });
+      dom.declRoomBreadcrumb.appendChild(sBtn);
     }
 
     // Header badges
-    dom.drawerBadges.textContent = "";
+    dom.declRoomBadges.textContent = "";
     const kindKey = String(hit.kind || "decl").toLowerCase();
     if (kindKey === "megatheorem") {
-      dom.drawerBadges.appendChild(makeBadge("megatheorem", "badge--mega"));
+      dom.declRoomBadges.appendChild(makeBadge("megatheorem", "badge--mega"));
     } else {
-      dom.drawerBadges.appendChild(makeBadge(hit.kind || "decl", `badge--kind-${kindKey}`));
-      if (hit.mega) dom.drawerBadges.appendChild(makeBadge("megatheorem", "badge--mega"));
+      dom.declRoomBadges.appendChild(makeBadge(hit.kind || "decl", `badge--kind-${kindKey}`));
+      if (hit.mega) dom.declRoomBadges.appendChild(makeBadge("megatheorem", "badge--mega"));
+    }
+    if (hit.lab) {
+      const labShort = hit.lab === "Google DeepMind" ? "DeepMind" : hit.lab;
+      dom.declRoomBadges.appendChild(makeBadge(labShort, "badge--lab"));
     }
     if (hit.area) {
       const areaBadge = document.createElement("button");
       areaBadge.type = "button";
       areaBadge.className = "badge badge--clickable";
-      areaBadge.textContent = hit.area;
+      areaBadge.textContent = humanizeArea(hit.area);
       areaBadge.addEventListener("click", () => {
-        closeInspector();
+        state.declId = 0;
+        state.activeDecl = null;
+        state.paperId = "";
+        state.authorNorm = "";
         enterAreaRoom(hit.area, "", "decls");
       });
-      dom.drawerBadges.appendChild(areaBadge);
+      dom.declRoomBadges.appendChild(areaBadge);
     }
 
-    dom.drawerTitle.textContent = hit.name || hit.short || "";
-    dom.drawerBreadcrumb.textContent = "";
-    const crumbBits = [];
-    if (hit.area) {
-      crumbBits.push({ label: hit.area, onClick: () => { closeInspector(); enterAreaRoom(hit.area, "", "decls"); } });
-    }
-    if (hit.subarea) {
-      crumbBits.push({ label: hit.subarea, onClick: () => { closeInspector(); enterAreaRoom(hit.area || "", hit.subarea, "decls"); } });
-    }
-    if (hit.file) {
-      crumbBits.push({ label: `${hit.file}:${hit.line || 1}`, onClick: null });
-    }
-    crumbBits.forEach((b, i) => {
-      if (i > 0) {
-        dom.drawerBreadcrumb.appendChild(document.createTextNode(" \u00b7 "));
+    // Full unwrapped declaration title (with safe LaTeX math support, or clean <wbr> on . / _ for Lean symbols)
+    const rawDeclTitle = String(hit.name || hit.short || "");
+    if (/\$|\\\(/u.test(rawDeclTitle)) {
+      appendMathTitle(dom.declRoomTitle, rawDeclTitle);
+    } else {
+      dom.declRoomTitle.textContent = "";
+      const parts = rawDeclTitle.split(/([._])/);
+      for (let i = 0; i < parts.length; i++) {
+        if (!parts[i]) continue;
+        dom.declRoomTitle.appendChild(document.createTextNode(parts[i]));
+        if (parts[i] === "." || parts[i] === "_") {
+          dom.declRoomTitle.appendChild(document.createElement("wbr"));
+        }
       }
-      if (b.onClick) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "crumb-chip";
-        btn.textContent = b.label;
-        btn.addEventListener("click", b.onClick);
-        dom.drawerBreadcrumb.appendChild(btn);
-      } else {
-        dom.drawerBreadcrumb.appendChild(document.createTextNode(b.label));
-      }
-    });
+    }
 
-    const importLine = hit.module ? `import ${hit.module}` : "";
-    dom.drawerImportCode.textContent = importLine || (hit.file || "");
-    dom.drawerCopyImport.textContent = "Copy import";
+    const locParts = [];
+    if (hit.module) locParts.push(hit.module);
+    if (hit.file) locParts.push(`${hit.file}:${hit.line || 1}`);
+    if (hit.repo) locParts.push(hit.repo);
+    dom.declRoomLocation.textContent = locParts.join(" \u00b7 ");
+
+    const importLine = hit.module ? `import ${hit.module}` : (hit.file || "");
+    if (importLine && dom.declRoomImportBar) {
+      dom.declRoomImportBar.hidden = false;
+      dom.declRoomImportCode.textContent = importLine;
+      dom.declRoomCopyImport.textContent = "Copy import";
+    } else if (dom.declRoomImportBar) {
+      dom.declRoomImportBar.hidden = true;
+    }
 
     const commit = state.manifest?.commit_sha || "main";
     const ghUrl = hit.url
@@ -2862,26 +2788,30 @@
       : hit.file
         ? `https://github.com/${hit.repo || "google-deepmind/formal-papers"}/blob/${hit.repo ? "main" : commit}/${hit.file}${hit.line ? `#L${hit.line}` : ""}`
         : GITHUB_REPO_URL;
-    dom.drawerGithubLink.href = ghUrl;
-    dom.drawerGithubLink.textContent = hit.kind === "manuscript" && /\.pdf$/i.test(ghUrl) ? "Open PDF \u2197" : "View on GitHub \u2197";
+    dom.declRoomGithubLink.hidden = false;
+    dom.declRoomGithubLink.href = ghUrl;
+    dom.declRoomGithubLink.textContent = hit.kind === "manuscript" && /\.pdf$/i.test(ghUrl) ? "Open PDF \u2197" : "View on GitHub \u2197";
 
+    // Lean 4 Signature
+    dom.declRoomSigSection.hidden = false;
     if (hit.sig) {
-      renderLeanSignature(dom.drawerSignature, hit.sig);
+      renderLeanSignature(dom.declRoomSignature, hit.sig);
     } else {
-      dom.drawerSignature.textContent = "(signature unavailable)";
+      dom.declRoomSignature.textContent = "(signature unavailable)";
     }
 
+    // Documentation
     if (hit.doc) {
-      dom.drawerDocSection.hidden = false;
-      appendFormattedDoc(dom.drawerDocstring, hit.doc, "");
+      dom.declRoomDocSection.hidden = false;
+      appendFormattedDoc(dom.declRoomDocstring, hit.doc, "");
     } else {
-      dom.drawerDocSection.hidden = true;
+      dom.declRoomDocSection.hidden = true;
     }
 
-    // Literature citations (each links to Paper Dossier AND external DOI/URI)
+    // Literature Citations (with clean LaTeX math titles & ?paper=<id> navigation)
     if (Array.isArray(hit.refs) && hit.refs.length > 0) {
-      dom.drawerRefsSection.hidden = false;
-      dom.drawerRefsList.textContent = "";
+      dom.declRoomRefsSection.hidden = false;
+      dom.declRoomRefsList.textContent = "";
       for (const ref of hit.refs) {
         const li = document.createElement("li");
         li.className = "ref-item";
@@ -2891,12 +2821,12 @@
 
         const titleDiv = document.createElement("div");
         titleDiv.className = "ref-title";
-        titleDiv.textContent = ref.title || ref.doi || ref.uri || "Citation";
+        appendMathTitle(titleDiv, ref.title || ref.doi || ref.uri || "Citation");
 
         const dossierBtn = document.createElement("button");
         dossierBtn.type = "button";
         dossierBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
-        dossierBtn.textContent = "Paper Dossier \u2192";
+        dossierBtn.textContent = "Open Paper \u2192";
         dossierBtn.addEventListener("click", () => openPaperDossierFromRef(ref));
 
         head.append(titleDiv, dossierBtn);
@@ -2920,60 +2850,59 @@
           metaDiv.appendChild(link);
         }
         if (metaDiv.childNodes.length > 0) li.appendChild(metaDiv);
-        dom.drawerRefsList.appendChild(li);
+        dom.declRoomRefsList.appendChild(li);
       }
     } else {
-      dom.drawerRefsSection.hidden = true;
+      dom.declRoomRefsSection.hidden = true;
     }
 
-    // Live Lean 4 Source Code Viewer + Proof Dependency Graph + Module Siblings
-    if (dom.drawerGraphSection) dom.drawerGraphSection.hidden = true;
-    dom.drawerSourceFile.textContent = hit.file ? `${hit.file}#L${hit.line || 1}` : "";
+    // Live Lean 4 Source Context + Proof Dependency Graph + Module Siblings
+    dom.declRoomGraphSection.hidden = true;
+    dom.declRoomGraphContainer.textContent = "";
+    dom.declRoomSourceSection.hidden = false;
+    dom.declRoomSiblingsSection.hidden = false;
+    dom.declRoomSourceFile.textContent = hit.file ? `${hit.file}#L${hit.line || 1}` : "";
+
     let cachedSourceText = null;
-    let cachedSiblings = null;
+    let cachedSiblings = Array.isArray(preloadedSiblings) ? preloadedSiblings : null;
     const tryRenderProofGraph = () => {
-      if (seq !== inspectSeq || !dom.drawerGraphSection || !dom.drawerGraphContainer || !window.ProofBlueprintGraph) return;
+      if (seq !== inspectSeq || !dom.declRoomGraphSection || !dom.declRoomGraphContainer || !window.ProofBlueprintGraph) return;
       if (!Array.isArray(cachedSiblings) || cachedSiblings.length < 2) return;
       const graph = window.ProofBlueprintGraph.extractModuleProofGraph(cachedSourceText, cachedSiblings, hit);
-      if (graph && graph.nodes.length >= 2 && (graph.edges.length > 0 || cachedSourceText !== null)) {
-        dom.drawerGraphSection.hidden = false;
-        window.ProofBlueprintGraph.renderBlueprintDAG(dom.drawerGraphContainer, graph, {
-          onSelectNode: decl => openInspector(decl, { fromPaper })
+      if (graph && Array.isArray(graph.edges) && graph.edges.length > 0 && graph.nodes.length >= 2) {
+        const rendered = window.ProofBlueprintGraph.renderBlueprintDAG(dom.declRoomGraphContainer, graph, {
+          onSelectNode: decl => openDeclRoom(decl, { fromPaper: state.returnToPaper })
         });
+        dom.declRoomGraphSection.hidden = !rendered;
+      } else {
+        dom.declRoomGraphSection.hidden = true;
       }
     };
+
     loadSourceContext(hit, commit, seq).then(srcText => {
       cachedSourceText = srcText || null;
       tryRenderProofGraph();
     });
-    loadModuleSiblings(hit, seq).then(sibs => {
-      cachedSiblings = sibs || null;
+
+    if (Array.isArray(preloadedSiblings)) {
+      renderModuleSiblingsList(hit, preloadedSiblings);
       tryRenderProofGraph();
-    });
-
-    dom.drawerClose.focus();
-  }
-
-  function closeInspector() {
-    if (!state.drawerOpen) return;
-    state.drawerOpen = false;
-    state.activeDecl = null;
-    state.activePaper = null;
-    state.returnToPaper = null;
-    state.randomMode = false;
-    dom.drawerBackdrop.hidden = true;
-    dom.drawer.hidden = true;
-    dom.body.style.overflow = "";
+    } else {
+      loadModuleSiblings(hit, seq).then(sibs => {
+        cachedSiblings = sibs || null;
+        tryRenderProofGraph();
+      });
+    }
   }
 
   async function loadSourceContext(hit, commit, seq) {
-    dom.drawerSourceCode.hidden = true;
-    dom.drawerSourceStatus.hidden = false;
+    dom.declRoomSourceCode.hidden = true;
+    dom.declRoomSourceStatus.hidden = false;
     if (!hit.file) {
-      dom.drawerSourceStatus.textContent = "Source path unavailable for this declaration.";
+      dom.declRoomSourceStatus.textContent = "Source path unavailable for this declaration.";
       return;
     }
-    dom.drawerSourceStatus.textContent = "Loading Lean 4 source from GitHub\u2026";
+    dom.declRoomSourceStatus.textContent = "Loading Lean 4 source from GitHub\u2026";
 
     const repoSlug = hit.repo || "google-deepmind/formal-papers";
     const repoMeta = Array.isArray(state.manifest?.repos)
@@ -2995,7 +2924,7 @@
         sourceCache.set(cacheKey, text);
       } catch (_) {
         if (seq !== inspectSeq) return;
-        dom.drawerSourceStatus.textContent = "Source preview unavailable offline or blocked. Use \"Open on GitHub\" above to view the full file.";
+        dom.declRoomSourceStatus.textContent = "Source preview unavailable offline or blocked. Use \"View on GitHub\" above to view the full file.";
         return;
       }
     }
@@ -3006,7 +2935,7 @@
     const startLine = Math.max(1, targetLine - SOURCE_CONTEXT_LINES);
     const endLine = Math.min(lines.length, targetLine + SOURCE_CONTEXT_LINES);
 
-    dom.drawerSourceCode.textContent = "";
+    dom.declRoomSourceCode.textContent = "";
     const frag = document.createDocumentFragment();
     let targetEl = null;
 
@@ -3024,53 +2953,58 @@
       frag.appendChild(row);
     }
 
-    dom.drawerSourceCode.appendChild(frag);
-    dom.drawerSourceStatus.hidden = true;
-    dom.drawerSourceCode.hidden = false;
+    dom.declRoomSourceCode.appendChild(frag);
+    dom.declRoomSourceStatus.hidden = true;
+    dom.declRoomSourceCode.hidden = false;
     if (targetEl) {
-      dom.drawerSourceCode.scrollTop = Math.max(0, targetEl.offsetTop - Math.floor(dom.drawerSourceCode.clientHeight / 2));
+      dom.declRoomSourceCode.scrollTop = Math.max(0, targetEl.offsetTop - Math.floor(dom.declRoomSourceCode.clientHeight / 2));
     }
     return text;
   }
 
+  function renderModuleSiblingsList(hit, decls) {
+    dom.declRoomSiblingsList.textContent = "";
+    dom.declRoomSiblingsCount.textContent = formatInt(decls.length);
+    const frag = document.createDocumentFragment();
+    for (const d of decls) {
+      const isCurrent = (d.id && hit.id && d.id === hit.id) || (d.name === hit.name && d.line === hit.line);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sibling-btn" + (isCurrent ? " is-current" : "");
+
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "sibling-name";
+      nameSpan.textContent = d.short || d.name;
+
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "sibling-meta tabular";
+      metaSpan.textContent = `${d.kind || "decl"} \u00b7 L${d.line || 1}`;
+
+      btn.append(nameSpan, metaSpan);
+      if (!isCurrent) {
+        btn.addEventListener("click", () => openDeclRoom(d, { fromPaper: state.returnToPaper }));
+      }
+      frag.appendChild(btn);
+    }
+    dom.declRoomSiblingsList.appendChild(frag);
+  }
+
   async function loadModuleSiblings(hit, seq) {
-    dom.drawerSiblingsList.textContent = "";
-    dom.drawerSiblingsCount.textContent = "\u2026";
+    dom.declRoomSiblingsList.textContent = "";
+    dom.declRoomSiblingsCount.textContent = "\u2026";
     if (!hit.module) {
-      dom.drawerSiblingsCount.textContent = "0";
-      return;
+      dom.declRoomSiblingsCount.textContent = "0";
+      return [];
     }
     try {
       const res = await rpc({ op: "module", module: hit.module });
-      if (seq !== inspectSeq) return;
+      if (seq !== inspectSeq) return [];
       const decls = Array.isArray(res?.decls) ? res.decls : [];
-      dom.drawerSiblingsCount.textContent = formatInt(decls.length);
-      const frag = document.createDocumentFragment();
-      for (const d of decls) {
-        const isCurrent = d.id === hit.id || (d.name === hit.name && d.line === hit.line);
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "sibling-btn" + (isCurrent ? " is-current" : "");
-
-        const nameSpan = document.createElement("span");
-        nameSpan.className = "sibling-name";
-        nameSpan.textContent = d.short || d.name;
-
-        const metaSpan = document.createElement("span");
-        metaSpan.className = "sibling-meta tabular";
-        metaSpan.textContent = `${d.kind || "decl"} \u00b7 L${d.line || 1}`;
-
-        btn.append(nameSpan, metaSpan);
-        if (!isCurrent) {
-          btn.addEventListener("click", () => openInspector(d));
-        }
-        frag.appendChild(btn);
-      }
-      dom.drawerSiblingsList.appendChild(frag);
+      renderModuleSiblingsList(hit, decls);
       return decls;
     } catch (_) {
       if (seq !== inspectSeq) return [];
-      dom.drawerSiblingsCount.textContent = "0";
+      dom.declRoomSiblingsCount.textContent = "0";
       return [];
     }
   }
@@ -3686,7 +3620,6 @@
   }
 
   async function openOpfsInspector() {
-    if (state.drawerOpen) closeInspector();
     state.opfsOpen = true;
     dom.opfsBackdrop.hidden = false;
     dom.opfsModal.hidden = false;
@@ -3716,9 +3649,7 @@
     clearTimeout(recentFadeTimer);
     dom.opfsBackdrop.hidden = true;
     dom.opfsModal.hidden = true;
-    if (!state.drawerOpen) {
-      dom.body.style.overflow = "";
-    }
+    dom.body.style.overflow = "";
   }
 
   // --- Event Wiring ---
@@ -3735,6 +3666,10 @@
     state.correctionsOnly = false;
     state.authorNorm = "";
     state.paperId = "";
+    state.declId = 0;
+    state.activeDecl = null;
+    state.returnToPaper = null;
+    state.randomMode = false;
     state.forceFeed = false;
     state.sort = "relevance";
     dom.searchInput.value = "";
@@ -3745,7 +3680,6 @@
 
   dom.brandReset.addEventListener("click", e => {
     e.preventDefault();
-    closeInspector();
     resetAllFiltersAndSearch();
   });
 
@@ -3754,18 +3688,11 @@
     else openOpfsInspector();
   });
 
-  if (dom.drawerNextRandomBtn) {
-    dom.drawerNextRandomBtn.addEventListener("click", () => {
+  if (dom.declRoomNextRandomBtn) {
+    dom.declRoomNextRandomBtn.addEventListener("click", () => {
       triggerRandomMega();
     });
   }
-
-  dom.drawerBackPaperBtn.addEventListener("click", () => {
-    if (state.returnToPaper) {
-      const p = state.returnToPaper;
-      openPaperDossier(p.id || getRefPaperId(p), p);
-    }
-  });
 
   dom.atlasBrowseMegasBtn.addEventListener("click", () => {
     state.query = "";
@@ -3834,6 +3761,9 @@
 
   dom.searchForm.addEventListener("submit", e => {
     e.preventDefault();
+    state.declId = 0;
+    state.activeDecl = null;
+    state.paperId = "";
     state.query = dom.searchInput.value;
     updateClearButton();
     syncUrlQuery();
@@ -3841,12 +3771,17 @@
   });
 
   dom.searchInput.addEventListener("input", () => {
+    state.declId = 0;
+    state.activeDecl = null;
+    state.paperId = "";
     state.query = dom.searchInput.value;
     updateClearButton();
     scheduleSearch();
   });
 
   dom.searchClear.addEventListener("click", () => {
+    state.declId = 0;
+    state.activeDecl = null;
     state.query = "";
     dom.searchInput.value = "";
     updateClearButton();
@@ -3858,6 +3793,10 @@
   for (const btn of document.querySelectorAll("[data-example]")) {
     btn.addEventListener("click", () => {
       const q = btn.getAttribute("data-example") || "";
+      state.declId = 0;
+      state.activeDecl = null;
+      state.paperId = "";
+      state.authorNorm = "";
       state.query = q;
       dom.searchInput.value = q;
       updateClearButton();
@@ -3886,10 +3825,6 @@
     state.lab = "";
     state.repo = "";
     state.area = "";
-    state.correctionsOnly = false;
-    state.authorNorm = "";
-    state.lab = "";
-    state.repo = "";
     state.subarea = "";
     state.kind = "";
     state.megaOnly = false;
@@ -3897,6 +3832,8 @@
     state.correctionsOnly = false;
     state.authorNorm = "";
     state.paperId = "";
+    state.declId = 0;
+    state.activeDecl = null;
     state.forceFeed = false;
     state.sort = "relevance";
     syncUrlQuery();
@@ -3916,7 +3853,7 @@
   });
 
   dom.resyncBtn.addEventListener("click", async () => {
-    closeInspector();
+    closeDeclRoom();
     closeOpfsInspector();
     state.rangeEvents = [];
     try {
@@ -3943,7 +3880,7 @@
 
   dom.opfsWipeAllBtn.addEventListener("click", async () => {
     closeOpfsInspector();
-    closeInspector();
+    closeDeclRoom();
     state.rangeEvents = [];
     state.cacheStatus = null;
     updateOpfsTriggerMeter();
@@ -3974,26 +3911,25 @@
     hydrateAndBoot({ force: true });
   });
 
-  dom.drawerClose.addEventListener("click", closeInspector);
-  dom.drawerBackdrop.addEventListener("click", closeInspector);
+  if (dom.declRoomCopyImport) {
+    dom.declRoomCopyImport.addEventListener("click", async () => {
+      const text = dom.declRoomImportCode?.textContent || "";
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        dom.declRoomCopyImport.textContent = "Copied!";
+        setTimeout(() => {
+          if (dom.declRoomCopyImport.textContent === "Copied!") {
+            dom.declRoomCopyImport.textContent = "Copy import";
+          }
+        }, 1400);
+      } catch (_) {
+        dom.declRoomCopyImport.textContent = "Copy failed";
+      }
+    });
+  }
 
-  dom.drawerCopyImport.addEventListener("click", async () => {
-    const text = dom.drawerImportCode.textContent || "";
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-      dom.drawerCopyImport.textContent = "Copied!";
-      setTimeout(() => {
-        if (dom.drawerCopyImport.textContent === "Copied!") {
-          dom.drawerCopyImport.textContent = "Copy import";
-        }
-      }, 1400);
-    } catch (_) {
-      dom.drawerCopyImport.textContent = "Copy failed";
-    }
-  });
-
-  // Global keyboard shortcuts: /, ArrowUp, ArrowDown, Enter, Escape
+  // Global keyboard shortcuts: /, ArrowUp, ArrowDown, Enter, r (random mode), Escape
   document.addEventListener("keydown", e => {
     const target = e.target;
     const isInput = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
@@ -4004,9 +3940,20 @@
         closeOpfsInspector();
         return;
       }
-      if (state.drawerOpen) {
+      if (dom.sourcesModal && !dom.sourcesModal.hidden) {
         e.preventDefault();
-        closeInspector();
+        closeSourcesModal();
+        return;
+      }
+      const fsGraph = document.querySelector(".bp-container--fullscreen");
+      if (fsGraph && typeof fsGraph._bpCloseFullscreen === "function") {
+        e.preventDefault();
+        fsGraph._bpCloseFullscreen();
+        return;
+      }
+      if (state.declId > 0 || state.activeDecl) {
+        e.preventDefault();
+        closeDeclRoom();
         return;
       }
       if (document.activeElement === dom.searchInput) {
@@ -4025,7 +3972,11 @@
 
     if (state.opfsOpen) return;
 
-    if (state.drawerOpen) return;
+    if (e.key === "r" && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey && state.randomMode && (state.declId > 0 || state.activeDecl)) {
+      e.preventDefault();
+      triggerRandomMega();
+      return;
+    }
 
     if (e.key === "/" && !isInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
@@ -4048,7 +3999,7 @@
 
     if (e.key === "Enter" && target === dom.searchInput && state.hits.length > 0 && state.selectedIndex >= 0) {
       e.preventDefault();
-      openInspector(state.hits[state.selectedIndex]);
+      openDeclRoom(state.hits[state.selectedIndex]);
     }
   });
 
@@ -4424,6 +4375,9 @@
 
   async function enterAuthorRoom(norm, { skipUrlSync = false } = {}) {
     if (!norm || !dom.authorRoom) return;
+    state.declId = 0;
+    state.activeDecl = null;
+    state.paperId = "";
     state.authorNorm = norm;
     state.query = "";
     dom.searchInput.value = "";
@@ -4532,7 +4486,7 @@
 
         const titleEl = document.createElement("h3");
         titleEl.className = "card-name";
-        titleEl.textContent = p.title || p.id;
+        appendMathTitle(titleEl, p.title || p.id);
 
         const metaEl = document.createElement("p");
         metaEl.className = "card-doc";
@@ -4779,6 +4733,8 @@
     });
   }
 
+  const initialDecl = Number(initParams.get("decl") || 0);
+  if (Number.isInteger(initialDecl) && initialDecl > 0) state.declId = initialDecl;
   const initialPaper = initParams.get("paper") || "";
   if (initialPaper) state.paperId = initialPaper;
   const initialRepo = initParams.get("repo") || "";
