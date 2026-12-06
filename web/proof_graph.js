@@ -5,6 +5,7 @@
 
   const SVG_NS = "http://www.w3.org/2000/svg";
   const IDENT_RE = /[A-Za-z_][A-Za-z0-9_']*/g;
+  let svgInstanceCounter = 0;
 
   function shortLabel(decl) {
     const raw = String(decl?.short || decl?.name || "");
@@ -14,7 +15,6 @@
 
   function stripLeanComments(src) {
     if (!src) return "";
-    // Remove /- ... -/ block comments and -- line comments.
     return src.replace(/\/-[\s\S]*?-\//g, " ").replace(/--[^\n]*/g, " ");
   }
 
@@ -31,7 +31,7 @@
   }
 
   function declKey(d) {
-    return d.id ? String(d.id) : `${d.name || d.short}:${d.line || 0}`;
+    return d && d.id ? String(d.id) : `${d?.name || d?.short || ""}:${d?.line || 0}`;
   }
 
   function kindCategory(kind) {
@@ -41,8 +41,108 @@
     return "def";
   }
 
+  // Split a long symbol name into clean 1-3 wrapped lines on `_`, `.`, or camelCase
+  // boundaries. NEVER truncates with "..." so every identifier remains 100% readable.
+  function wrapSymbolLabel(raw) {
+    const str = String(raw || "");
+    if (str.length <= 24) return [str];
+
+    function splitOnce(s) {
+      const len = s.length;
+      const mid = len / 2;
+      const minIdx = Math.max(4, Math.floor(len * 0.25));
+      const maxIdx = Math.min(len - 4, Math.ceil(len * 0.75));
+      let best = -1;
+      let bestDist = Infinity;
+
+      for (let i = minIdx; i <= maxIdx; i++) {
+        const prev = s[i - 1];
+        const curr = s[i];
+        const isDelim = prev === "_" || prev === ".";
+        const isCamel = /[a-z0-9]/.test(prev) && /[A-Z]/.test(curr);
+        if (isDelim || isCamel) {
+          const dist = Math.abs(i - mid);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = i;
+          }
+        }
+      }
+      if (best < 0) best = Math.ceil(mid);
+      return [s.slice(0, best), s.slice(best)];
+    }
+
+    const firstPass = splitOnce(str);
+    const out = [];
+    for (const part of firstPass) {
+      if (part.length > 30) {
+        const sub = splitOnce(part);
+        out.push(sub[0], sub[1]);
+      } else {
+        out.push(part);
+      }
+    }
+    return out;
+  }
+
+  // Normalize a build-time PaperProofGraph ({ nodes, edges, totalDecls }) from TreeDB.
+  // Returns null if there are zero valid edges.
+  function fromPrecomputedPaperGraph(paperGraph, paperDecls) {
+    if (!paperGraph || !Array.isArray(paperGraph.nodes) || !Array.isArray(paperGraph.edges)) {
+      return null;
+    }
+    if (paperGraph.edges.length === 0) return null;
+
+    const declById = new Map();
+    if (Array.isArray(paperDecls)) {
+      for (const d of paperDecls) {
+        if (d && d.id != null) declById.set(String(d.id), d);
+      }
+    }
+
+    const nodesByKey = new Map();
+    for (const n of paperGraph.nodes) {
+      if (!n || n.id == null) continue;
+      const k = String(n.id);
+      const full = declById.get(k);
+      const merged = full ? Object.assign({}, n, full) : n;
+      nodesByKey.set(k, { key: k, decl: merged });
+    }
+
+    const edges = [];
+    const edgeSet = new Set();
+    const connected = new Set();
+    for (const e of paperGraph.edges) {
+      if (!e || e.from == null || e.to == null) continue;
+      const from = String(e.from);
+      const to = String(e.to);
+      if (from === to || !nodesByKey.has(from) || !nodesByKey.has(to)) continue;
+      const ek = `${from}->${to}`;
+      if (edgeSet.has(ek)) continue;
+      edgeSet.add(ek);
+      edges.push({ from, to });
+      connected.add(from);
+      connected.add(to);
+    }
+
+    if (edges.length === 0) return null;
+
+    const nodes = [];
+    for (const k of connected) {
+      nodes.push(nodesByKey.get(k));
+    }
+    return {
+      nodes,
+      edges,
+      focusKey: null,
+      totalInFile: paperGraph.totalDecls || nodes.length,
+      directDeps: 0,
+      directUsers: 0
+    };
+  }
+
   // Extract a focused local dependency DAG around `focusDecl` from a Lean 4 source file
-  // and its module declarations.
+  // and its module declarations. Returns null if zero edges exist.
   function extractModuleProofGraph(sourceText, moduleDecls, focusDecl) {
     if (!Array.isArray(moduleDecls) || moduleDecls.length < 2 || !focusDecl) {
       return null;
@@ -82,8 +182,8 @@
     }
 
     // Directed edges: depKey -> userKey (depKey is used in userKey's statement/proof)
-    const parents = new Map();  // key -> Set(prereq keys)
-    const children = new Map(); // key -> Set(dependent keys)
+    const parents = new Map();
+    const children = new Map();
     for (const k of nodesByKey.keys()) {
       parents.set(k, new Set());
       children.set(k, new Set());
@@ -103,7 +203,6 @@
           if (ck === uk) continue;
           const cand = nodesByKey.get(ck);
           const cLine = Number(cand?.line) || 0;
-          // In Lean 4, dependencies are declared earlier in the file (unless mutual).
           if (uLine > 0 && cLine > 0 && cLine > uLine) continue;
           parents.get(uk).add(ck);
           children.get(ck).add(uk);
@@ -111,7 +210,6 @@
       }
     }
 
-    // Match focusDecl in sorted list
     let focusKey = declKey(focusDecl);
     if (!nodesByKey.has(focusKey)) {
       const match = sorted.find(d => d.name === focusDecl.name || (d.line && d.line === focusDecl.line));
@@ -121,7 +219,7 @@
 
     // BFS up to 3 hops upstream (prerequisites) and 2 hops downstream (dependents)
     const keep = new Set([focusKey]);
-    const MAX_NODES = 28;
+    const MAX_NODES = 24;
 
     let frontier = [focusKey];
     for (let depth = 0; depth < 3 && keep.size < MAX_NODES - 6 && frontier.length > 0; depth++) {
@@ -151,15 +249,6 @@
       frontier = next;
     }
 
-    // If isolated in this file, show nearby siblings for context
-    if (keep.size === 1) {
-      const idx = sorted.findIndex(d => declKey(d) === focusKey);
-      for (let off = -3; off <= 3; off++) {
-        const j = idx + off;
-        if (j >= 0 && j < sorted.length) keep.add(declKey(sorted[j]));
-      }
-    }
-
     const nodes = [];
     const edges = [];
     for (const k of keep) {
@@ -168,6 +257,9 @@
         if (keep.has(c)) edges.push({ from: k, to: c });
       }
     }
+
+    // HARD RULE: Never return an edgeless graph.
+    if (edges.length === 0) return null;
 
     return {
       nodes,
@@ -179,10 +271,11 @@
     };
   }
 
-  // Extract a paper-level Blueprint Dependency DAG across a paper's Theorem Spine.
+  // Fallback paper-level Blueprint Dependency DAG from signatures/docstrings
+  // when older packs lack build-time `paper_graph:<id>`. Returns null if zero edges exist.
   function extractPaperBlueprintGraph(decls) {
     if (!Array.isArray(decls) || decls.length < 2) return null;
-    const cap = decls.slice(0, 32);
+    const cap = decls.slice(0, 48);
     const nodesByKey = new Map();
     const shortToKey = new Map();
     for (const d of cap) {
@@ -194,6 +287,7 @@
 
     const edges = [];
     const edgeSet = new Set();
+    const connected = new Set();
     for (const user of cap) {
       const uk = declKey(user);
       const toks = tokenizeIdents(`${user.sig || ""} ${user.doc || ""}`);
@@ -204,12 +298,21 @@
         if (!edgeSet.has(ek)) {
           edgeSet.add(ek);
           edges.push({ from: ck, to: uk });
+          connected.add(ck);
+          connected.add(uk);
         }
       }
     }
 
+    // HARD RULE: Never return an edgeless disconnected pill grid.
+    if (edges.length === 0) return null;
+
+    const nodes = [];
+    for (const k of connected) {
+      nodes.push({ key: k, decl: nodesByKey.get(k) });
+    }
     return {
-      nodes: cap.map(d => ({ key: declKey(d), decl: d })),
+      nodes,
       edges,
       focusKey: null,
       totalInFile: decls.length,
@@ -218,13 +321,15 @@
     };
   }
 
-  // Topological layering + clean SVG rendering
+  // Hierarchical Sugiyama layered DAG + crisp tactile SVG renderer.
+  // Returns true if rendered, false if skipped (e.g. 0 edges).
   function renderBlueprintDAG(containerEl, graph, opts = {}) {
-    if (!containerEl || !graph || !graph.nodes || graph.nodes.length === 0) return;
+    if (!containerEl || !graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) return false;
+    if (!Array.isArray(graph.edges) || graph.edges.length === 0) return false;
     const { onSelectNode } = opts;
 
     const nodes = graph.nodes;
-    const edges = graph.edges || [];
+    const edges = graph.edges;
     const focusKey = graph.focusKey || null;
 
     const inDeg = new Map();
@@ -235,18 +340,22 @@
       outAdj.set(n.key, []);
       inAdj.set(n.key, []);
     }
+    const validEdges = [];
     for (const e of edges) {
-      if (!inDeg.has(e.from) || !inDeg.has(e.to)) continue;
+      if (!inDeg.has(e.from) || !inDeg.has(e.to) || e.from === e.to) continue;
+      validEdges.push(e);
       outAdj.get(e.from).push(e.to);
       inAdj.get(e.to).push(e.from);
       inDeg.set(e.to, inDeg.get(e.to) + 1);
     }
+    if (validEdges.length === 0) return false;
 
-    // Kahn's topological layering (with fallback by kind/line if any cycle)
+    // 1. Kahn's topological layering (longest path from roots)
     const layerOf = new Map();
+    const degWork = new Map(inDeg);
     const q = [];
     for (const n of nodes) {
-      if (inDeg.get(n.key) === 0) {
+      if (degWork.get(n.key) === 0) {
         q.push(n.key);
         layerOf.set(n.key, 0);
       }
@@ -258,21 +367,15 @@
       for (const v of outAdj.get(u)) {
         const nextL = Math.max(layerOf.get(v) || 0, lu + 1);
         layerOf.set(v, nextL);
-        inDeg.set(v, inDeg.get(v) - 1);
-        if (inDeg.get(v) === 0) q.push(v);
+        degWork.set(v, degWork.get(v) - 1);
+        if (degWork.get(v) === 0) q.push(v);
       }
     }
-    // Fallback for any unvisited nodes or completely edgeless graphs: group by kind (def -> lemma -> theorem)
-    const hasEdges = edges.length > 0;
     for (const n of nodes) {
-      if (!hasEdges) {
-        const cat = kindCategory(n.decl.kind);
-        layerOf.set(n.key, cat === "def" ? 0 : cat === "lemma" ? 1 : 2);
-      } else if (!layerOf.has(n.key)) {
-        layerOf.set(n.key, 1);
-      }
+      if (!layerOf.has(n.key)) layerOf.set(n.key, 1);
     }
 
+    // Group into layers
     const layersMap = new Map();
     for (const n of nodes) {
       const l = layerOf.get(n.key) || 0;
@@ -281,82 +384,161 @@
     }
     const layerKeys = Array.from(layersMap.keys()).sort((a, b) => a - b);
 
-    // Layout geometry
-    const NODE_W = 156;
-    const NODE_H = 34;
-    const GAP_X = 18;
-    const GAP_Y = 58;
-    const PAD = 24;
-
-    let maxCols = 1;
-    for (const lk of layerKeys) {
-      const row = layersMap.get(lk);
-      // Cap row width to at most 4 nodes per sub-row to avoid ultra-wide skinny SVGs
-      if (row.length > 4) {
-        const chunks = [];
-        for (let i = 0; i < row.length; i += 4) chunks.push(row.slice(i, i + 4));
-        layersMap.set(lk, chunks);
-        maxCols = Math.max(maxCols, 4);
-      } else {
-        layersMap.set(lk, [row]);
-        maxCols = Math.max(maxCols, row.length);
+    // 2. Barycenter crossing minimization (2 top-down + bottom-up sweeps)
+    const orderIdx = new Map();
+    const refreshOrder = () => {
+      for (const lk of layerKeys) {
+        const arr = layersMap.get(lk);
+        arr.forEach((n, idx) => orderIdx.set(n.key, idx));
+      }
+    };
+    refreshOrder();
+    for (let sweep = 0; sweep < 2; sweep++) {
+      for (let li = 1; li < layerKeys.length; li++) {
+        const arr = layersMap.get(layerKeys[li]);
+        arr.sort((a, b) => {
+          const avg = k => {
+            const ps = inAdj.get(k) || [];
+            if (ps.length === 0) return orderIdx.get(k) ?? 0;
+            let sum = 0;
+            for (const p of ps) sum += (orderIdx.get(p) ?? 0);
+            return sum / ps.length;
+          };
+          return avg(a.key) - avg(b.key);
+        });
+        refreshOrder();
+      }
+      for (let li = layerKeys.length - 2; li >= 0; li--) {
+        const arr = layersMap.get(layerKeys[li]);
+        arr.sort((a, b) => {
+          const avg = k => {
+            const cs = outAdj.get(k) || [];
+            if (cs.length === 0) return orderIdx.get(k) ?? 0;
+            let sum = 0;
+            for (const c of cs) sum += (orderIdx.get(c) ?? 0);
+            return sum / cs.length;
+          };
+          return avg(a.key) - avg(b.key);
+        });
+        refreshOrder();
       }
     }
 
-    const flatRows = [];
-    for (const lk of layerKeys) {
-      for (const subRow of layersMap.get(lk)) flatRows.push(subRow);
+    // 3. Dynamic node sizing (12.5px mono, zero truncation!)
+    const CHAR_W = 7.7;
+    const LINE_H = 16;
+    const PAD_X = 18;
+    const PAD_Y = 10;
+    const GAP_X = 28;
+    const GAP_Y = 64;
+    const CANVAS_PAD = 32;
+    const MAX_ROW_W = 1080;
+
+    const metrics = new Map();
+    for (const n of nodes) {
+      const rawLbl = shortLabel(n.decl);
+      const lines = wrapSymbolLabel(rawLbl);
+      const maxLen = Math.max(...lines.map(l => l.length));
+      const w = Math.max(124, Math.ceil(maxLen * CHAR_W) + PAD_X * 2);
+      const h = lines.length === 1 ? 38 : (PAD_Y * 2 + lines.length * LINE_H);
+      metrics.set(n.key, { w, h, lines, rawLbl });
     }
 
-    const W = Math.max(420, PAD * 2 + maxCols * NODE_W + (maxCols - 1) * GAP_X);
-    const H = Math.max(160, PAD * 2 + flatRows.length * NODE_H + (flatRows.length - 1) * GAP_Y);
+    // Wrap ultra-wide layers into balanced sub-rows
+    const flatRows = [];
+    for (const lk of layerKeys) {
+      const layerNodes = layersMap.get(lk);
+      let curRow = [];
+      let curW = 0;
+      for (const n of layerNodes) {
+        const m = metrics.get(n.key);
+        const nextW = curRow.length === 0 ? m.w : curW + GAP_X + m.w;
+        if (curRow.length > 0 && nextW > MAX_ROW_W) {
+          flatRows.push(curRow);
+          curRow = [n];
+          curW = m.w;
+        } else {
+          curRow.push(n);
+          curW = nextW;
+        }
+      }
+      if (curRow.length > 0) flatRows.push(curRow);
+    }
+
+    const rowWidths = flatRows.map(row =>
+      row.reduce((acc, n, i) => acc + metrics.get(n.key).w + (i > 0 ? GAP_X : 0), 0)
+    );
+    const rowHeights = flatRows.map(row =>
+      Math.max(...row.map(n => metrics.get(n.key).h))
+    );
+
+    const W = Math.max(480, Math.ceil(Math.max(...rowWidths) + CANVAS_PAD * 2));
+    const totalRowsH = rowHeights.reduce((a, b) => a + b, 0) + Math.max(0, flatRows.length - 1) * GAP_Y;
+    const H = Math.max(180, Math.ceil(totalRowsH + CANVAS_PAD * 2));
 
     const pos = new Map();
+    let curY = CANVAS_PAD;
     flatRows.forEach((row, rIdx) => {
-      const rowW = row.length * NODE_W + (row.length - 1) * GAP_X;
-      const startX = (W - rowW) / 2;
-      const y = PAD + rIdx * (NODE_H + GAP_Y);
-      row.forEach((n, cIdx) => {
-        const x = startX + cIdx * (NODE_W + GAP_X);
-        pos.set(n.key, { x, y, cx: x + NODE_W / 2, cy: y + NODE_H / 2 });
-      });
+      const rw = rowWidths[rIdx];
+      const rh = rowHeights[rIdx];
+      let x = (W - rw) / 2;
+      for (const n of row) {
+        const m = metrics.get(n.key);
+        const y = curY + (rh - m.h) / 2;
+        pos.set(n.key, { x, y, w: m.w, h: m.h, cx: x + m.w / 2, cy: y + m.h / 2 });
+        x += m.w + GAP_X;
+      }
+      curY += rh + GAP_Y;
     });
 
     containerEl.textContent = "";
+    containerEl.classList.remove("bp-container--fullscreen");
 
-    // Toolbar + Legend + Hover readout
+    // Toolbar
     const bar = document.createElement("div");
     bar.className = "bp-toolbar";
     const summary = document.createElement("span");
     summary.className = "bp-summary tabular";
-    const edgeWord = edges.length === 1 ? "dependency" : "dependencies";
+    const edgeWord = validEdges.length === 1 ? "dependency" : "dependencies";
     summary.textContent = focusKey
-      ? `${nodes.length} nodes \u00b7 ${edges.length} ${edgeWord} (${graph.directDeps} prereqs \u00b7 ${graph.directUsers} dependents)`
-      : `${nodes.length} declarations \u00b7 ${edges.length} ${edgeWord}`;
+      ? `${nodes.length} nodes \u00b7 ${validEdges.length} ${edgeWord} (${graph.directDeps} prereqs \u00b7 ${graph.directUsers} dependents)`
+      : `${nodes.length} declarations \u00b7 ${validEdges.length} ${edgeWord}`;
 
     const controls = document.createElement("div");
     controls.className = "bp-controls";
     let zoom = 1;
+    let isFullscreen = false;
+
     const zoomOutBtn = document.createElement("button");
     zoomOutBtn.type = "button";
     zoomOutBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
     zoomOutBtn.textContent = "\u2212";
     zoomOutBtn.title = "Zoom out";
+
     const zoomResetBtn = document.createElement("button");
     zoomResetBtn.type = "button";
     zoomResetBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
     zoomResetBtn.textContent = "Fit";
+    zoomResetBtn.title = "Fit graph to viewport";
+
     const zoomInBtn = document.createElement("button");
     zoomInBtn.type = "button";
     zoomInBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
     zoomInBtn.textContent = "+";
     zoomInBtn.title = "Zoom in";
-    controls.append(zoomOutBtn, zoomResetBtn, zoomInBtn);
+
+    const expandBtn = document.createElement("button");
+    expandBtn.type = "button";
+    expandBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
+    expandBtn.textContent = "Expand";
+    expandBtn.title = "Toggle fullscreen graph view";
+
+    controls.append(zoomOutBtn, zoomResetBtn, zoomInBtn, expandBtn);
     bar.append(summary, controls);
 
     const hoverBox = document.createElement("div");
     hoverBox.className = "bp-hover-readout";
-    hoverBox.textContent = "Hover any node to trace dependencies \u00b7 Click any node to inspect its proof";
+    hoverBox.textContent = "Hover any node to trace prerequisites & dependents \u00b7 Drag to pan \u00b7 Click any node to open proof";
 
     const viewport = document.createElement("div");
     viewport.className = "bp-viewport";
@@ -367,43 +549,65 @@
     svg.setAttribute("height", String(H));
     svg.classList.add("bp-svg");
 
-    // Arrowhead marker
+    const markerId = `bp-arrow-${++svgInstanceCounter}`;
+    const markerActiveId = `bp-arrow-active-${svgInstanceCounter}`;
+
+    const makeArrowMarker = (id, fillClass) => {
+      const m = document.createElementNS(SVG_NS, "marker");
+      m.setAttribute("id", id);
+      m.setAttribute("viewBox", "0 0 10 10");
+      m.setAttribute("refX", "9");
+      m.setAttribute("refY", "5");
+      m.setAttribute("markerWidth", "7");
+      m.setAttribute("markerHeight", "7");
+      m.setAttribute("orient", "auto-start-reverse");
+      const ap = document.createElementNS(SVG_NS, "path");
+      ap.setAttribute("d", "M 0 1.2 L 9.5 5 L 0 8.8 z");
+      ap.setAttribute("fill", "currentColor");
+      if (fillClass) ap.classList.add(fillClass);
+      m.appendChild(ap);
+      return m;
+    };
+
     const defs = document.createElementNS(SVG_NS, "defs");
-    const marker = document.createElementNS(SVG_NS, "marker");
-    marker.setAttribute("id", "bp-arrow");
-    marker.setAttribute("viewBox", "0 0 10 10");
-    marker.setAttribute("refX", "9");
-    marker.setAttribute("refY", "5");
-    marker.setAttribute("markerWidth", "6");
-    marker.setAttribute("markerHeight", "6");
-    marker.setAttribute("orient", "auto-start-reverse");
-    const arrowPath = document.createElementNS(SVG_NS, "path");
-    arrowPath.setAttribute("d", "M 0 1.5 L 9 5 L 0 8.5 z");
-    arrowPath.setAttribute("fill", "currentColor");
-    marker.appendChild(arrowPath);
-    defs.appendChild(marker);
+    defs.appendChild(makeArrowMarker(markerId, "bp-arrow-head"));
+    defs.appendChild(makeArrowMarker(markerActiveId, "bp-arrow-head--active"));
     svg.appendChild(defs);
 
     const edgesLayer = document.createElementNS(SVG_NS, "g");
     const nodesLayer = document.createElementNS(SVG_NS, "g");
     svg.append(edgesLayer, nodesLayer);
 
+    // Draw directed edges
     const edgeEls = [];
-    for (const e of edges) {
+    for (const e of validEdges) {
       const p1 = pos.get(e.from);
       const p2 = pos.get(e.to);
       if (!p1 || !p2) continue;
-      const x1 = p1.cx;
-      const y1 = p1.y + NODE_H;
-      const x2 = p2.cx;
-      const y2 = p2.y;
-      const midY = (y1 + y2) / 2;
+      let dAttr;
+      if (p2.y >= p1.y + p1.h - 4) {
+        // Normal top-to-bottom edge
+        const x1 = p1.cx;
+        const y1 = p1.y + p1.h;
+        const x2 = p2.cx;
+        const y2 = p2.y - 2;
+        const dy = Math.max(24, (y2 - y1) * 0.5);
+        dAttr = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+      } else {
+        // Same-row or back edge: arc smoothly underneath/side to avoid crossing text
+        const x1 = p1.cx;
+        const y1 = p1.y + p1.h;
+        const x2 = p2.cx;
+        const y2 = p2.y + p2.h;
+        const dropY = Math.max(y1, y2) + 28;
+        dAttr = `M ${x1} ${y1} C ${x1} ${dropY}, ${x2} ${dropY}, ${x2} ${y2 + 2}`;
+      }
       const path = document.createElementNS(SVG_NS, "path");
-      path.setAttribute("d", `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`);
+      path.setAttribute("d", dAttr);
       path.setAttribute("fill", "none");
       path.setAttribute("stroke", "currentColor");
-      path.setAttribute("stroke-width", "1.4");
-      path.setAttribute("marker-end", "url(#bp-arrow)");
+      path.setAttribute("stroke-width", "1.75");
+      path.setAttribute("marker-end", `url(#${markerId})`);
       path.classList.add("bp-edge");
       path.dataset.from = e.from;
       path.dataset.to = e.to;
@@ -411,10 +615,27 @@
       edgeEls.push(path);
     }
 
+    // Helper: collect all upstream ancestors or downstream descendants for hover highlighting
+    const collectReach = (startKey, adjMap) => {
+      const seen = new Set();
+      const stack = [startKey];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        for (const nxt of (adjMap.get(cur) || [])) {
+          if (!seen.has(nxt)) {
+            seen.add(nxt);
+            stack.push(nxt);
+          }
+        }
+      }
+      return seen;
+    };
+
     const nodeEls = new Map();
     for (const n of nodes) {
       const p = pos.get(n.key);
-      if (!p) continue;
+      const m = metrics.get(n.key);
+      if (!p || !m) continue;
       const cat = kindCategory(n.decl.kind);
       const isFocus = n.key === focusKey;
 
@@ -424,71 +645,97 @@
       g.style.cursor = "pointer";
       g.setAttribute("tabindex", "0");
       g.setAttribute("role", "button");
+      g.setAttribute("aria-label", `${n.decl.kind || "declaration"} ${n.decl.name || m.rawLbl}`);
 
-      const rx = cat === "def" ? 6 : 17;
+      const titleEl = document.createElementNS(SVG_NS, "title");
+      titleEl.textContent = `${String(n.decl.kind || "decl").toUpperCase()} ${n.decl.name || m.rawLbl}${n.decl.line ? ` (L${n.decl.line})` : ""}`;
+      g.appendChild(titleEl);
+
+      const rx = cat === "def" ? 6 : 12;
       const rect = document.createElementNS(SVG_NS, "rect");
       rect.setAttribute("x", String(p.x));
       rect.setAttribute("y", String(p.y));
-      rect.setAttribute("width", String(NODE_W));
-      rect.setAttribute("height", String(NODE_H));
+      rect.setAttribute("width", String(p.w));
+      rect.setAttribute("height", String(p.h));
       rect.setAttribute("rx", String(rx));
       rect.classList.add("bp-node-box");
       g.appendChild(rect);
 
       if (cat === "theorem" && !isFocus) {
         const inner = document.createElementNS(SVG_NS, "rect");
-        inner.setAttribute("x", String(p.x + 3));
-        inner.setAttribute("y", String(p.y + 3));
-        inner.setAttribute("width", String(NODE_W - 6));
-        inner.setAttribute("height", String(NODE_H - 6));
-        inner.setAttribute("rx", String(Math.max(3, rx - 2)));
+        inner.setAttribute("x", String(p.x + 3.5));
+        inner.setAttribute("y", String(p.y + 3.5));
+        inner.setAttribute("width", String(p.w - 7));
+        inner.setAttribute("height", String(p.h - 7));
+        inner.setAttribute("rx", String(Math.max(3, rx - 3)));
         inner.setAttribute("fill", "none");
         inner.classList.add("bp-node-inner");
         g.appendChild(inner);
       }
 
-      const rawLbl = shortLabel(n.decl);
-      const lbl = rawLbl.length > 20 ? rawLbl.slice(0, 19) + "\u2026" : rawLbl;
       const text = document.createElementNS(SVG_NS, "text");
       text.setAttribute("x", String(p.cx));
-      text.setAttribute("y", String(p.cy + 4));
       text.setAttribute("text-anchor", "middle");
-      text.setAttribute("font-size", "11");
+      text.setAttribute("font-size", "12.5");
       text.classList.add("bp-node-label");
-      text.textContent = lbl;
+
+      const firstBaseline = p.cy - ((m.lines.length - 1) * LINE_H) / 2 + 4.5;
+      m.lines.forEach((lineText, idx) => {
+        const tspan = document.createElementNS(SVG_NS, "tspan");
+        tspan.setAttribute("x", String(p.cx));
+        tspan.setAttribute("y", String(firstBaseline + idx * LINE_H));
+        tspan.textContent = lineText;
+        text.appendChild(tspan);
+      });
       g.appendChild(text);
 
       const highlightNeighborhood = (active) => {
         if (!active) {
-          for (const el of nodeEls.values()) el.classList.remove("is-dim", "is-related");
-          for (const el of edgeEls) el.classList.remove("is-dim", "is-active");
-          hoverBox.textContent = "Hover any node to trace dependencies \u00b7 Click any node to inspect its proof";
+          for (const el of nodeEls.values()) el.classList.remove("is-dim", "is-related", "is-upstream", "is-downstream");
+          for (const el of edgeEls) {
+            el.classList.remove("is-dim", "is-active");
+            el.setAttribute("marker-end", `url(#${markerId})`);
+          }
+          hoverBox.textContent = "Hover any node to trace prerequisites & dependents \u00b7 Drag to pan \u00b7 Click any node to open proof";
           return;
         }
-        const related = new Set([n.key]);
-        for (const dep of (inAdj.get(n.key) || [])) related.add(dep);
-        for (const usr of (outAdj.get(n.key) || [])) related.add(usr);
+        const upstream = collectReach(n.key, inAdj);
+        const downstream = collectReach(n.key, outAdj);
+        const related = new Set([n.key, ...upstream, ...downstream]);
         for (const [k, el] of nodeEls.entries()) {
           el.classList.toggle("is-dim", !related.has(k));
           el.classList.toggle("is-related", related.has(k) && k !== n.key);
+          el.classList.toggle("is-upstream", upstream.has(k));
+          el.classList.toggle("is-downstream", downstream.has(k));
         }
         for (const el of edgeEls) {
-          const hit = el.dataset.from === n.key || el.dataset.to === n.key;
+          const hit = (el.dataset.from === n.key || el.dataset.to === n.key) ||
+            (related.has(el.dataset.from) && related.has(el.dataset.to) &&
+             ((upstream.has(el.dataset.from) && (upstream.has(el.dataset.to) || el.dataset.to === n.key)) ||
+              ((downstream.has(el.dataset.from) || el.dataset.from === n.key) && downstream.has(el.dataset.to))));
           el.classList.toggle("is-dim", !hit);
           el.classList.toggle("is-active", hit);
+          el.setAttribute("marker-end", hit ? `url(#${markerActiveId})` : `url(#${markerId})`);
         }
-        const sigStr = n.decl.sig ? ` \u00b7 ${String(n.decl.sig).slice(0, 90)}` : "";
-        hoverBox.textContent = `${String(n.decl.kind || "decl").toUpperCase()} ${n.decl.name || rawLbl}${n.decl.line ? ` (L${n.decl.line})` : ""}${sigStr}`;
+        const directIn = (inAdj.get(n.key) || []).length;
+        const directOut = (outAdj.get(n.key) || []).length;
+        hoverBox.textContent = `${String(n.decl.kind || "decl").toUpperCase()} ${n.decl.name || m.rawLbl}${n.decl.line ? ` (L${n.decl.line})` : ""} \u00b7 ${directIn} prereq${directIn === 1 ? "" : "s"} \u00b7 ${directOut} dependent${directOut === 1 ? "" : "s"}`;
       };
 
       g.addEventListener("mouseenter", () => highlightNeighborhood(true));
       g.addEventListener("mouseleave", () => highlightNeighborhood(false));
       g.addEventListener("focus", () => highlightNeighborhood(true));
       g.addEventListener("blur", () => highlightNeighborhood(false));
+
       const select = () => {
+        if (isFullscreen) toggleFullscreen(false);
         if (typeof onSelectNode === "function") onSelectNode(n.decl);
       };
-      g.addEventListener("click", select);
+      g.addEventListener("click", e => {
+        if (viewport.dataset.dragMoved === "1") return;
+        e.stopPropagation();
+        select();
+      });
       g.addEventListener("keydown", e => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -500,28 +747,102 @@
       nodeEls.set(n.key, g);
     }
 
+    // Zoom & Fit controls
     const applyZoom = () => {
       svg.style.width = `${Math.round(W * zoom)}px`;
       svg.style.height = `${Math.round(H * zoom)}px`;
     };
-    zoomInBtn.addEventListener("click", () => { zoom = Math.min(2.0, zoom + 0.25); applyZoom(); });
-    zoomOutBtn.addEventListener("click", () => { zoom = Math.max(0.5, zoom - 0.25); applyZoom(); });
-    zoomResetBtn.addEventListener("click", () => { zoom = 1; svg.style.width = "100%"; svg.style.height = "auto"; });
+    const fitToViewport = () => {
+      zoom = 1;
+      svg.style.width = `${W}px`;
+      svg.style.height = "auto";
+      svg.style.maxWidth = W > 880 ? "none" : "100%";
+      if (viewport.clientWidth > 0 && W <= viewport.clientWidth - 16) {
+        svg.style.width = `${W}px`;
+        svg.style.maxWidth = "100%";
+      }
+    };
+    const toggleFullscreen = (nextState) => {
+      isFullscreen = typeof nextState === "boolean" ? nextState : !isFullscreen;
+      containerEl.classList.toggle("bp-container--fullscreen", isFullscreen);
+      expandBtn.textContent = isFullscreen ? "Close Fullscreen" : "Expand";
+      document.body.style.overflow = isFullscreen ? "hidden" : "";
+    };
+    containerEl._bpCloseFullscreen = () => {
+      if (isFullscreen) toggleFullscreen(false);
+    };
+
+    zoomInBtn.addEventListener("click", () => {
+      zoom = Math.min(2.25, zoom + 0.25);
+      svg.style.maxWidth = "none";
+      applyZoom();
+    });
+    zoomOutBtn.addEventListener("click", () => {
+      zoom = Math.max(0.5, zoom - 0.25);
+      svg.style.maxWidth = "none";
+      applyZoom();
+    });
+    zoomResetBtn.addEventListener("click", fitToViewport);
+    expandBtn.addEventListener("click", () => toggleFullscreen());
+
+    // Drag-to-pan on viewport (bind window listeners only while dragging to avoid leaks)
+    let startX = 0;
+    let startY = 0;
+    let startScrollLeft = 0;
+    let startScrollTop = 0;
+    const onMouseMove = e => {
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        viewport.dataset.dragMoved = "1";
+      }
+      viewport.scrollLeft = startScrollLeft - dx;
+      viewport.scrollTop = startScrollTop - dy;
+    };
+    const onMouseUp = () => {
+      viewport.classList.remove("is-dragging");
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      setTimeout(() => { viewport.dataset.dragMoved = "0"; }, 0);
+    };
+    viewport.addEventListener("mousedown", e => {
+      if (e.button !== 0) return;
+      viewport.dataset.dragMoved = "0";
+      viewport.classList.add("is-dragging");
+      startX = e.clientX;
+      startY = e.clientY;
+      startScrollLeft = viewport.scrollLeft;
+      startScrollTop = viewport.scrollTop;
+      window.addEventListener("mousemove", onMouseMove);
+      window.addEventListener("mouseup", onMouseUp);
+    });
 
     viewport.appendChild(svg);
+    fitToViewport();
 
     const legend = document.createElement("div");
     legend.className = "bp-legend";
-    legend.innerHTML =
-      '<span class="bp-leg-item"><span class="bp-leg-swatch bp-leg-swatch--def"></span>Def / Struct</span>' +
-      '<span class="bp-leg-item"><span class="bp-leg-swatch bp-leg-swatch--lemma"></span>Lemma</span>' +
-      '<span class="bp-leg-item"><span class="bp-leg-swatch bp-leg-swatch--thm"></span>Theorem</span>' +
-      '<span class="bp-leg-item"><span class="bp-leg-swatch bp-leg-swatch--focus"></span>Active</span>';
+    const items = [
+      ["bp-leg-swatch--def", "Def / Struct"],
+      ["bp-leg-swatch--lemma", "Lemma"],
+      ["bp-leg-swatch--thm", "Theorem"],
+      ["bp-leg-swatch--focus", "Active"]
+    ];
+    for (const [cls, textLabel] of items) {
+      const item = document.createElement("span");
+      item.className = "bp-leg-item";
+      const sw = document.createElement("span");
+      sw.className = `bp-leg-swatch ${cls}`;
+      item.append(sw, document.createTextNode(textLabel));
+      legend.appendChild(item);
+    }
 
     containerEl.append(bar, hoverBox, viewport, legend);
+    return true;
   }
 
   global.ProofBlueprintGraph = {
+    fromPrecomputedPaperGraph,
     extractModuleProofGraph,
     extractPaperBlueprintGraph,
     renderBlueprintDAG

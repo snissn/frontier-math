@@ -465,6 +465,80 @@
           </section>
         </section>
 
+        <!-- Dedicated Full-Page Declaration Proof View (?decl=<id>) -->
+        <section id="decl-room" class="area-room" aria-label="Declaration Proof View" hidden>
+          <div id="decl-room-random-bar" class="tactile-card decl-room-random-bar" hidden>
+            <span id="decl-room-random-meta" class="decl-room-random-meta tabular"></span>
+            <button id="decl-room-next-random-btn" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button">Next Random Megatheorem (r) &rarr;</button>
+          </div>
+
+          <div class="tactile-card area-dossier">
+            <nav id="decl-room-breadcrumb" class="area-breadcrumb" aria-label="Declaration navigation"></nav>
+            <div class="area-dossier-head">
+              <div class="decl-room-head-copy">
+                <div id="decl-room-badges" class="card-badges" style="margin-bottom:8px;"></div>
+                <h2 id="decl-room-title" class="area-title decl-room-title"></h2>
+                <p id="decl-room-location" class="area-description decl-room-location"></p>
+              </div>
+              <div class="paper-room-actions">
+                <a id="decl-room-github-link" class="tactile-btn tactile-btn--primary tactile-btn--sm" href="#" target="_blank" rel="noopener noreferrer">View on GitHub &#8599;</a>
+              </div>
+            </div>
+            <div id="decl-room-import-bar" class="decl-room-import-bar">
+              <div class="import-snippet">
+                <code id="decl-room-import-code"></code>
+                <button id="decl-room-copy-import" class="tactile-btn tactile-btn--secondary tactile-btn--xs" type="button">Copy import</button>
+              </div>
+            </div>
+          </div>
+
+          <section id="decl-room-sig-section" class="tactile-card area-dossier" style="margin-top:14px;">
+            <div class="drawer-section-head" style="margin-bottom:10px;">
+              <h3 class="drawer-section-title">Lean 4 Signature</h3>
+            </div>
+            <pre class="code-panel"><code id="decl-room-signature"></code></pre>
+          </section>
+
+          <section id="decl-room-doc-section" class="tactile-card area-dossier" style="margin-top:14px;" hidden>
+            <div class="drawer-section-head" style="margin-bottom:10px;">
+              <h3 class="drawer-section-title">Documentation</h3>
+            </div>
+            <div id="decl-room-docstring" class="docstring-box"></div>
+          </section>
+
+          <section id="decl-room-refs-section" class="tactile-card area-dossier" style="margin-top:14px;" hidden>
+            <div class="drawer-section-head" style="margin-bottom:10px;">
+              <h3 class="drawer-section-title">Literature Citations</h3>
+            </div>
+            <ul id="decl-room-refs-list" class="refs-list"></ul>
+          </section>
+
+          <section id="decl-room-graph-section" class="tactile-card area-dossier" style="margin-top:14px;" hidden>
+            <div class="drawer-section-head" style="margin-bottom:10px;">
+              <h3 class="drawer-section-title">Proof Dependency Graph</h3>
+              <span class="drawer-source-file">Blueprint DAG</span>
+            </div>
+            <div id="decl-room-graph-container" class="bp-container"></div>
+          </section>
+
+          <section id="decl-room-source-section" class="tactile-card area-dossier" style="margin-top:14px;">
+            <div class="drawer-section-head" style="margin-bottom:10px;">
+              <h3 class="drawer-section-title">Lean 4 Source Context</h3>
+              <span id="decl-room-source-file" class="drawer-source-file tabular"></span>
+            </div>
+            <div id="decl-room-source-status" class="source-status">Loading source from GitHub&hellip;</div>
+            <div id="decl-room-source-code" class="source-viewer" hidden></div>
+          </section>
+
+          <section id="decl-room-siblings-section" class="tactile-card area-dossier" style="margin-top:14px;">
+            <div class="drawer-section-head" style="margin-bottom:10px;">
+              <h3 class="drawer-section-title">Module Declarations</h3>
+              <span id="decl-room-siblings-count" class="facet-count tabular"></span>
+            </div>
+            <div id="decl-room-siblings-list" class="siblings-list"></div>
+          </section>
+        </section>
+
         <!-- Search / Declaration Feed View -->
         <div id="feed-view" class="feed-view">
           <div id="repo-header-card" class="tactile-card area-dossier" style="margin-bottom:14px;" hidden>
@@ -511,114 +585,6 @@
       <span class="footer-shortcuts">Keys: <kbd>/</kbd> search &middot; <kbd>&uarr;</kbd><kbd>&darr;</kbd> select &middot; <kbd>Enter</kbd> inspect &middot; <kbd>Esc</kbd> close</span>
     </div>
   </footer>
-
-  <!-- Interactive Detail Inspector & Paper Dossier Drawer -->
-  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
-  <aside id="inspector-drawer" class="inspector-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" data-drawer-mode="decl" hidden>
-    <div class="drawer-header">
-      <div class="drawer-header-meta">
-        <div class="drawer-top-controls">
-          <button id="drawer-back-paper-btn" class="tactile-btn tactile-btn--secondary tactile-btn--xs" type="button" hidden>&larr; Back to Paper</button>
-          <div id="drawer-badges" class="card-badges"></div>
-        </div>
-        <h2 id="drawer-title" class="drawer-title"></h2>
-        <p id="drawer-breadcrumb" class="drawer-breadcrumb"></p>
-      </div>
-      <div class="drawer-header-actions">
-        <button id="drawer-close" class="tactile-btn tactile-btn--secondary tactile-btn--sm drawer-close" type="button" aria-label="Close inspector">Esc &times;</button>
-      </div>
-    </div>
-
-    <div id="drawer-random-bar" class="drawer-random-bar" hidden>
-      <span id="drawer-random-meta" class="drawer-random-meta tabular"></span>
-      <button id="drawer-next-random-btn" class="tactile-btn tactile-btn--indigo tactile-btn--sm" type="button">Next Random Megatheorem (r) &rarr;</button>
-    </div>
-
-    <div id="drawer-decl-body" class="drawer-body">
-      <div class="drawer-actions-bar">
-        <div class="import-snippet">
-          <code id="drawer-import-code"></code>
-          <button id="drawer-copy-import" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Copy import</button>
-        </div>
-        <a id="drawer-github-link" class="tactile-btn tactile-btn--primary tactile-btn--sm" href="#" target="_blank" rel="noopener noreferrer">Open on GitHub &rarr;</a>
-      </div>
-
-      <section class="drawer-section" id="drawer-sig-section">
-        <h3 class="drawer-section-title">Lean 4 Signature</h3>
-        <pre class="code-panel"><code id="drawer-signature"></code></pre>
-      </section>
-
-      <section class="drawer-section" id="drawer-doc-section" hidden>
-        <h3 class="drawer-section-title">Documentation</h3>
-        <div id="drawer-docstring" class="docstring-box"></div>
-      </section>
-
-      <section class="drawer-section" id="drawer-refs-section" hidden>
-        <h3 class="drawer-section-title">Literature Citations</h3>
-        <ul id="drawer-refs-list" class="refs-list"></ul>
-      </section>
-
-      <section class="drawer-section" id="drawer-graph-section" hidden>
-        <div class="drawer-section-head">
-          <h3 class="drawer-section-title">Proof Dependency Graph</h3>
-          <span class="drawer-source-file">Blueprint DAG</span>
-        </div>
-        <div id="drawer-graph-container" class="bp-container"></div>
-      </section>
-
-      <section class="drawer-section" id="drawer-source-section">
-        <div class="drawer-section-head">
-          <h3 class="drawer-section-title">Lean 4 Source Context</h3>
-          <span id="drawer-source-file" class="drawer-source-file tabular"></span>
-        </div>
-        <div id="drawer-source-status" class="source-status">Loading source from GitHub&hellip;</div>
-        <div id="drawer-source-code" class="source-viewer" hidden></div>
-      </section>
-
-      <section class="drawer-section" id="drawer-siblings-section">
-        <div class="drawer-section-head">
-          <h3 class="drawer-section-title">Module Declarations</h3>
-          <span id="drawer-siblings-count" class="facet-count tabular"></span>
-        </div>
-        <div id="drawer-siblings-list" class="siblings-list"></div>
-      </section>
-    </div>
-
-    <div id="drawer-paper-body" class="drawer-body" hidden>
-      <div class="paper-dossier-meta-bar">
-        <div id="paper-dossier-kpis" class="paper-dossier-kpis tabular"></div>
-        <a id="paper-dossier-ext-link" class="tactile-btn tactile-btn--primary tactile-btn--sm" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Paper &#8599;</a>
-      </div>
-
-      <div id="paper-authors-bar" class="paper-authors-bar" hidden></div>
-      <div id="paper-correction-banner" class="paper-correction-banner" hidden></div>
-
-      <section class="drawer-section" id="paper-modules-section" hidden>
-        <div class="drawer-section-head">
-          <h3 class="drawer-section-title">Formalized Modules</h3>
-          <span id="paper-modules-count" class="facet-count tabular"></span>
-        </div>
-        <div id="paper-modules-list" class="paper-modules-list"></div>
-      </section>
-
-      <section class="drawer-section" id="paper-graph-section" hidden>
-        <div class="drawer-section-head">
-          <h3 class="drawer-section-title">Theorem Blueprint Graph</h3>
-          <span class="drawer-source-file">Interactive DAG</span>
-        </div>
-        <div id="paper-graph-container" class="bp-container"></div>
-      </section>
-
-      <section class="drawer-section" id="paper-spine-section">
-        <div class="drawer-section-head">
-          <h3 class="drawer-section-title">Formalized Theorem Spine</h3>
-          <span id="paper-spine-count" class="facet-count tabular"></span>
-        </div>
-        <div id="paper-spine-status" class="source-status" hidden>Loading formalized declarations&hellip;</div>
-        <div id="paper-spine-list" class="paper-spine-list"></div>
-      </section>
-    </div>
-  </aside>
 
   <!-- Indexed Sources & Repositories Modal -->
   <div id="sources-backdrop" class="opfs-backdrop" hidden></div>

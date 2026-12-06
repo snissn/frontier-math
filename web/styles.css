@@ -394,15 +394,6 @@ a {
   background: var(--bg-secondary);
 }
 
-.tactile-btn--indigo {
-  background: var(--accent-secondary);
-  color: var(--on-accent-secondary);
-}
-
-.tactile-btn--indigo:hover:not(:disabled) {
-  background: var(--accent-secondary-hover);
-}
-
 .tactile-btn--sm {
   font-size: 0.82rem;
   padding: 0.32rem 0.68rem;
@@ -1221,79 +1212,7 @@ a {
   padding: 0.05rem 0.32rem;
 }
 
-/* Detail Inspector Drawer */
-.drawer-backdrop {
-  position: fixed;
-  inset: 0;
-  background: var(--backdrop);
-  z-index: 90;
-}
-
-.inspector-drawer {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(680px, 100vw);
-  background: var(--bg);
-  border-left: 2px solid var(--border-ink);
-  box-shadow: -6px 0 0 var(--shadow-ink);
-  z-index: 100;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.drawer-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.9rem;
-  padding: 1rem 1.2rem;
-  background: var(--bg-secondary);
-  border-bottom: 2px solid var(--border-ink);
-}
-
-.drawer-header-meta {
-  min-width: 0;
-}
-
-.drawer-title {
-  margin: 0.45rem 0 0.2rem;
-  font-family: var(--mono);
-  font-size: 1.08rem;
-  line-height: 1.3;
-  word-break: break-word;
-}
-
-.drawer-breadcrumb {
-  margin: 0;
-  font-size: 0.84rem;
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.drawer-close {
-  flex-shrink: 0;
-}
-
-.drawer-body {
-  flex: 1 1 auto;
-  overflow-y: auto;
-  padding: 1.1rem 1.2rem 2rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1.2rem;
-}
-
-.drawer-actions-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-
+/* Shared Section & Import Snippet Controls (Paper Room & Declaration Proof View) */
 .import-snippet {
   flex: 1 1 260px;
   display: flex;
@@ -2394,37 +2313,51 @@ a {
   color: var(--text-muted);
 }
 
-/* --- Drawer Extensions: Paper Dossier & Random Serendipity Bar --- */
-.drawer-top-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-}
-
-.drawer-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  flex-shrink: 0;
-}
-
-.drawer-random-bar {
+/* --- Full-Page Declaration Proof View (?decl=<id>) --- */
+.decl-room-random-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.65rem;
+  gap: 0.75rem;
   flex-wrap: wrap;
-  padding: 0.55rem 1.2rem;
-  background: var(--bg);
-  border-bottom: 2px solid var(--text);
+  padding: 0.7rem 1rem;
+  margin-bottom: 14px;
+  background: var(--bg-secondary);
 }
 
-.drawer-random-meta {
+.decl-room-random-meta {
   font-family: var(--mono);
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 700;
   color: var(--text);
+}
+
+.decl-room-head-copy {
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.decl-room-title {
+  font-family: var(--mono);
+  font-size: 1.22rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.decl-room-location {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.decl-room-import-bar {
+  margin-top: 12px;
+}
+
+.decl-room-import-bar .import-snippet {
+  border-radius: 8px;
 }
 
 .paper-dossier-meta-bar {
@@ -3250,8 +3183,8 @@ html, body {
 .card-name,
 .card-doc,
 .card-citation-link,
-.drawer-breadcrumb,
-.drawer-title {
+.decl-room-location,
+.decl-room-title {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -3349,11 +3282,6 @@ html, body {
     flex-direction: column;
     align-items: flex-start;
     gap: 8px;
-  }
-
-  .inspector-drawer {
-    width: 100vw !important;
-    max-width: 100vw !important;
   }
 
   .footer-inner {
@@ -3482,10 +3410,27 @@ html, body {
 
 /* === Blueprint-Style Proof Dependency DAG Visualizer === */
 .bp-container {
-  border: 1px solid var(--border);
+  border: 2px solid var(--border-ink);
   border-radius: 10px;
   background: var(--bg);
   overflow: hidden;
+}
+
+.bp-container--fullscreen {
+  position: fixed;
+  inset: 16px;
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 2px solid var(--border-ink);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+
+.bp-container--fullscreen .bp-viewport {
+  flex: 1 1 auto;
+  max-height: none;
 }
 
 .bp-toolbar {
@@ -3494,26 +3439,29 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  padding: 9px 12px;
+  border-bottom: 1.5px solid var(--border-ink);
+  background: var(--bg-secondary);
 }
 
 .bp-summary {
-  font-size: 0.78rem;
-  color: var(--ink-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text);
 }
 
 .bp-controls {
   display: inline-flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 .bp-hover-readout {
-  padding: 6px 12px;
-  font-size: 0.78rem;
-  color: var(--ink-muted);
-  border-bottom: 1px solid var(--border);
+  padding: 7px 12px;
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  background: var(--surface);
+  border-bottom: 1px solid var(--rule-strong);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3521,31 +3469,47 @@ html, body {
 
 .bp-viewport {
   width: 100%;
-  max-height: 360px;
+  max-height: min(620px, 72vh);
   overflow: auto;
-  padding: 6px;
+  padding: 12px;
+  background: var(--bg);
+  cursor: grab;
+  user-select: none;
+}
+
+.bp-viewport.is-dragging {
+  cursor: grabbing;
 }
 
 .bp-svg {
   display: block;
-  width: 100%;
-  height: auto;
-  color: var(--ink);
+  margin: 0 auto;
+  color: var(--text);
 }
 
 .bp-edge {
-  opacity: 0.34;
+  opacity: 0.62;
+  color: var(--text);
   transition: opacity 120ms ease, stroke 120ms ease, stroke-width 120ms ease;
 }
 
 .bp-edge.is-dim {
-  opacity: 0.08;
+  opacity: 0.12;
 }
 
 .bp-edge.is-active {
-  opacity: 0.95;
+  opacity: 1;
+  color: var(--accent);
   stroke: var(--accent);
-  stroke-width: 2.2;
+  stroke-width: 2.4;
+}
+
+.bp-arrow-head {
+  fill: var(--text);
+}
+
+.bp-arrow-head--active {
+  fill: var(--accent);
 }
 
 .bp-node {
@@ -3553,80 +3517,86 @@ html, body {
 }
 
 .bp-node.is-dim {
-  opacity: 0.22;
+  opacity: 0.24;
 }
 
 .bp-node-box {
   fill: var(--surface);
-  stroke: var(--border);
-  stroke-width: 1.5;
-}
-
-.bp-node--lemma .bp-node-box {
-  stroke: color-mix(in srgb, var(--accent) 55%, var(--border));
-}
-
-.bp-node--theorem .bp-node-box {
-  stroke: var(--accent);
+  stroke: var(--border-ink);
   stroke-width: 1.8;
 }
 
+.bp-node--lemma .bp-node-box {
+  fill: var(--surface);
+  stroke: var(--border-ink);
+  stroke-width: 1.8;
+}
+
+.bp-node--theorem .bp-node-box {
+  fill: var(--accent-soft-bg);
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
 .bp-node-inner {
-  stroke: color-mix(in srgb, var(--accent) 45%, transparent);
+  stroke: var(--accent);
+  stroke-opacity: 0.45;
   stroke-width: 1;
 }
 
 .bp-node--focus .bp-node-box {
   fill: var(--accent);
-  stroke: var(--accent);
+  stroke: var(--border-ink);
+  stroke-width: 2.2;
 }
 
 .bp-node.is-related .bp-node-box {
   stroke: var(--accent);
-  stroke-width: 2.2;
+  stroke-width: 2.4;
 }
 
 .bp-node-label {
-  fill: var(--ink);
-  font-family: var(--font-mono, monospace);
-  font-weight: 500;
+  fill: var(--text);
+  font-family: var(--mono);
+  font-weight: 600;
   pointer-events: none;
 }
 
 .bp-node--focus .bp-node-label {
-  fill: #ffffff;
-  font-weight: 600;
+  fill: var(--on-accent);
+  font-weight: 700;
 }
 
 .bp-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 7px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--surface);
-  font-size: 0.74rem;
-  color: var(--ink-muted);
+  gap: 14px;
+  padding: 8px 12px;
+  border-top: 1.5px solid var(--border-ink);
+  background: var(--bg-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .bp-leg-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 
 .bp-leg-swatch {
   display: inline-block;
-  width: 14px;
-  height: 10px;
-  border: 1.5px solid var(--border);
+  width: 15px;
+  height: 11px;
+  border: 1.5px solid var(--border-ink);
   background: var(--surface);
 }
 
 .bp-leg-swatch--def { border-radius: 3px; }
-.bp-leg-swatch--lemma { border-radius: 999px; border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
-.bp-leg-swatch--thm { border-radius: 999px; border-color: var(--accent); border-width: 2px; }
-.bp-leg-swatch--focus { border-radius: 999px; background: var(--accent); border-color: var(--accent); }
+.bp-leg-swatch--lemma { border-radius: 999px; border-color: var(--border-ink); }
+.bp-leg-swatch--thm { border-radius: 999px; background: var(--accent-soft-bg); border-color: var(--accent); border-width: 2px; }
+.bp-leg-swatch--focus { border-radius: 999px; background: var(--accent); border-color: var(--border-ink); }
 
 /* ==========================================================================
    Canonical TreeDB Tactile Design System Restoration

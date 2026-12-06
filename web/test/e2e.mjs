@@ -198,18 +198,19 @@ async function main() {
       assert((await page.locator("#active-filter-pills .active-pill").count()) >= 1, "expected active filter pill");
     }
 
-    // 4. Open Detail Inspector Drawer
-    console.log("[e2e] 4. Opening Detail Inspector drawer...");
+    // 4. Open Full-Page Declaration Proof View (#decl-room)
+    console.log("[e2e] 4. Opening Full-Page Declaration Proof View...");
+    assert(await page.locator("#inspector-drawer").count() === 0, "#inspector-drawer must not exist in DOM");
     await page.locator(".result-card").first().click();
-    await page.waitForSelector("#inspector-drawer:not([hidden])", { timeout: 5000 });
-    const drawerTitle = await page.locator("#drawer-title").textContent();
-    assert(drawerTitle && drawerTitle.trim().length > 0, "drawer title should be populated");
-    const importText = await page.locator("#drawer-import-code").textContent();
+    await page.waitForSelector("#decl-room:not([hidden])", { timeout: 5000 });
+    const declTitle = await page.locator("#decl-room-title").textContent();
+    assert(declTitle && declTitle.trim().length > 0, "decl room title should be populated");
+    const importText = await page.locator("#decl-room-import-code").textContent();
     assert(importText && importText.includes("import "), `expected import snippet, got "${importText}"`);
 
-    // Capture desktop screenshot with drawer open (or close first for clean workspace + drawer)
+    // Close Declaration Proof View via Escape
     await page.keyboard.press("Escape");
-    await page.waitForSelector("#inspector-drawer[hidden]", { timeout: 5000 });
+    await page.waitForSelector("#decl-room[hidden]", { timeout: 5000 });
 
     // 4b. Open OPFS Storage & Live Piece-Map Inspector modal
     console.log("[e2e] 4b. Testing OPFS Storage & Piece-Map Inspector modal...");
