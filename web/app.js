@@ -58,6 +58,23 @@
     toggleCarriers: $("toggle-carriers"),
     countMega: $("count-mega"),
     countCarriers: $("count-carriers"),
+    openSourcesDrawerBtn: $("open-sources-drawer-btn"),
+    sourcesBackdrop: $("sources-backdrop"),
+    sourcesModal: $("sources-modal"),
+    sourcesClose: $("sources-close"),
+    sourcesModalFilter: $("sources-modal-filter"),
+    sourcesModalList: $("sources-modal-list"),
+    searchScope: $("search-scope"),
+    authorFacetGroup: $("author-facet-group"),
+    authorFacets: $("author-facets"),
+    areasPager: $("areas-pager"),
+    areasPrevBtn: $("areas-prev-btn"),
+    areasNextBtn: $("areas-next-btn"),
+    areasPageInfo: $("areas-page-info"),
+    authorsPager: $("authors-pager"),
+    authorsPrevBtn: $("authors-prev-btn"),
+    authorsNextBtn: $("authors-next-btn"),
+    authorsPageInfo: $("authors-page-info"),
     labFacetGroup: $("lab-facet-group"),
     labFacets: $("lab-facets"),
     repoFacetGroup: $("repo-facet-group"),
@@ -215,6 +232,8 @@
     correctionsOnly: false,
     authorNorm: "",
     dirTab: "areas",
+    areasPage: 0,
+    authorsPage: 0,
     showAllAreas: false,
     repoDirLab: "",
     repoDirQuery: "",
@@ -914,6 +933,7 @@
       } else {
         updateWorkspaceView();
         renderAtlasView();
+        loadAuthorsDirectory({ reset: true });
         if (state.dirTab !== "areas") {
           switchDirectoryTab(state.dirTab);
         }
@@ -1564,21 +1584,12 @@
     const atlas = state.atlas;
     if (!atlas) return;
 
-    // 1. Spotlight Megatheorems Shelf
-    const featured = Array.isArray(atlas.featured) ? atlas.featured.slice(0, 6) : [];
-    dom.atlasSpotlightGrid.textContent = "";
-    if (featured.length > 0) {
-      dom.atlasSpotlightSection.hidden = false;
-      const frag = document.createDocumentFragment();
-      featured.forEach((decl, i) => {
-        frag.appendChild(buildResultCard(decl, i, { selectable: false, spotlight: true }));
-      });
-      dom.atlasSpotlightGrid.appendChild(frag);
-    } else {
+    // 1. Featured Theorems removed from homepage per user preference (homepage is a pure directory of indexes).
+    if (dom.atlasSpotlightSection) {
       dom.atlasSpotlightSection.hidden = true;
     }
 
-    // 2. Mathematical Areas Atlas Grid (sorted by count; bounded initial view + Show All)
+    // 2. Mathematical Areas Index Grid (sorted by count, paginated 12 per page)
     const areas = Array.isArray(atlas.areas) ? atlas.areas : [];
     const totalPapers = areas.reduce((s, a) => s + (Number(a.papers) || 0), 0);
     const totalRepos = Array.isArray(state.manifest?.repos) ? state.manifest.repos.length : 0;
@@ -1588,17 +1599,22 @@
     if (dom.dirCountRepos) dom.dirCountRepos.textContent = formatInt(totalRepos);
     if (dom.dirCountAuthors) dom.dirCountAuthors.textContent = totalAuthors > 0 ? formatInt(totalAuthors) : "";
     if (dom.dirCountCorrections) dom.dirCountCorrections.textContent = totalCorr > 0 ? formatInt(totalCorr) : "";
+    if (dom.openSourcesDrawerBtn && totalRepos > 0) {
+      dom.openSourcesDrawerBtn.textContent = `${formatInt(totalRepos)} public frontier math repos`;
+    }
 
-    const summaryParts = [`${formatInt(areas.length)} areas`];
-    if (totalPapers > 0) summaryParts.push(`${formatInt(totalPapers)} papers`);
-    dom.atlasAreasSummary.textContent = summaryParts.join(" \u00b7 ");
+    const AREAS_PER_PAGE = 12;
+    const totalAreaPages = Math.max(1, Math.ceil(areas.length / AREAS_PER_PAGE));
+    if (state.areasPage >= totalAreaPages) state.areasPage = totalAreaPages - 1;
+    if (state.areasPage < 0) state.areasPage = 0;
+    const pageStart = state.areasPage * AREAS_PER_PAGE;
+    const visibleAreas = areas.slice(pageStart, pageStart + AREAS_PER_PAGE);
 
-    const areaCap = state.showAllAreas ? areas.length : 18;
-    const visibleAreas = areas.slice(0, areaCap);
-    if (dom.atlasAreasMoreWrap && dom.atlasAreasMoreBtn) {
-      const remaining = areas.length - visibleAreas.length;
-      dom.atlasAreasMoreWrap.hidden = remaining <= 0;
-      dom.atlasAreasMoreBtn.textContent = `Show all ${formatInt(areas.length)} areas (+${formatInt(remaining)} more)`;
+    if (dom.areasPager && dom.areasPageInfo && dom.areasPrevBtn && dom.areasNextBtn) {
+      dom.areasPager.hidden = totalAreaPages <= 1;
+      dom.areasPageInfo.textContent = `Page ${state.areasPage + 1} / ${totalAreaPages} (${formatInt(areas.length)} areas)`;
+      dom.areasPrevBtn.disabled = state.areasPage <= 0;
+      dom.areasNextBtn.disabled = state.areasPage >= totalAreaPages - 1;
     }
 
     dom.atlasAreasGrid.textContent = "";
@@ -3754,21 +3770,23 @@
     }
     state.dirTab = tab || "areas";
     const tabs = [
-      [dom.dirTabAreas, "areas", dom.atlasAreasSection],
-      [dom.dirTabRepos, "repos", dom.directoryReposSection],
-      [dom.dirTabAuthors, "authors", dom.directoryAuthorsSection]
+      [dom.dirTabAreas, "areas"],
+      [dom.dirTabRepos, "repos"],
+      [dom.dirTabAuthors, "authors"]
     ];
-    for (const [btn, key, sec] of tabs) {
+    for (const [btn, key] of tabs) {
       const active = state.dirTab === key;
       if (btn) {
         btn.classList.toggle("is-active", active);
         btn.setAttribute("aria-selected", String(active));
       }
-      if (sec) sec.hidden = !active;
     }
-    if (dom.atlasSpotlightSection) {
-      dom.atlasSpotlightSection.hidden = state.dirTab !== "areas" || !(state.atlas?.featured?.length > 0);
-    }
+    // On default "areas" homepage, show BOTH Mathematical Areas AND Authors (sorted by count desc) stacked!
+    if (dom.atlasAreasSection) dom.atlasAreasSection.hidden = state.dirTab !== "areas";
+    if (dom.directoryReposSection) dom.directoryReposSection.hidden = state.dirTab !== "repos";
+    if (dom.directoryAuthorsSection) dom.directoryAuthorsSection.hidden = (state.dirTab !== "areas" && state.dirTab !== "authors");
+    if (dom.atlasSpotlightSection) dom.atlasSpotlightSection.hidden = true;
+
     if (state.dirTab === "repos") {
       renderReposDirectory();
     } else if (state.dirTab === "authors") {
@@ -3860,25 +3878,46 @@
     dom.directoryReposGrid.appendChild(frag);
   }
 
-  let authorsOffset = 0;
+  const AUTHORS_PER_PAGE = 12;
+  let sidebarAuthorsPopulated = false;
   async function loadAuthorsDirectory({ reset = true } = {}) {
     if (!state.ready || !dom.directoryAuthorsGrid) return;
     if (reset) {
-      authorsOffset = 0;
-      state.authorsList = [];
-      dom.directoryAuthorsGrid.innerHTML = '<div class="search-loading-state">Loading authors directory&hellip;</div>';
+      state.authorsPage = 0;
     }
+    const offset = state.authorsPage * AUTHORS_PER_PAGE;
+    dom.directoryAuthorsGrid.innerHTML = '<div class="search-loading-state">Loading authors&hellip;</div>';
     try {
-      const res = await rpc({ op: "authors", q: state.authorsQuery, limit: 48, offset: authorsOffset });
+      const res = await rpc({ op: "authors", q: state.authorsQuery, limit: AUTHORS_PER_PAGE, offset });
       const batch = Array.isArray(res?.authors) ? res.authors : [];
       state.authorsTotal = typeof res?.total === "number" ? res.total : batch.length;
-      state.authorsList = reset ? batch : state.authorsList.concat(batch);
-      authorsOffset = state.authorsList.length;
+      state.authorsList = batch;
+
+      // Populate top authors in sidebar Filters rail once (sorted by paper count desc).
+      if (!sidebarAuthorsPopulated && !state.authorsQuery && state.authorsPage === 0 && batch.length > 0 && dom.authorFacetGroup && dom.authorFacets) {
+        sidebarAuthorsPopulated = true;
+        dom.authorFacetGroup.hidden = false;
+        dom.authorFacets.textContent = "";
+        for (const a of batch.slice(0, 10)) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "area-row";
+          const nm = document.createElement("span");
+          nm.className = "area-row-name";
+          nm.textContent = a.name;
+          const cnt = document.createElement("span");
+          cnt.className = "facet-count tabular";
+          cnt.textContent = formatInt(a.papers);
+          btn.append(nm, cnt);
+          btn.addEventListener("click", () => enterAuthorRoom(a.norm));
+          dom.authorFacets.appendChild(btn);
+        }
+      }
 
       dom.directoryAuthorsGrid.textContent = "";
       if (state.authorsList.length === 0) {
         dom.directoryAuthorsGrid.innerHTML = '<div class="search-loading-state">No matching authors found.</div>';
-        if (dom.authorsMoreWrap) dom.authorsMoreWrap.hidden = true;
+        if (dom.authorsPager) dom.authorsPager.hidden = true;
         return;
       }
       const frag = document.createDocumentFragment();
@@ -3916,13 +3955,16 @@
         frag.appendChild(card);
       }
       dom.directoryAuthorsGrid.appendChild(frag);
-      if (dom.authorsMoreWrap && dom.authorsMoreBtn) {
-        const rem = state.authorsTotal - state.authorsList.length;
-        dom.authorsMoreWrap.hidden = rem <= 0;
-        dom.authorsMoreBtn.textContent = `Load more authors (${formatInt(rem)} remaining)`;
+
+      const totalAuthorPages = Math.max(1, Math.ceil(state.authorsTotal / AUTHORS_PER_PAGE));
+      if (dom.authorsPager && dom.authorsPageInfo && dom.authorsPrevBtn && dom.authorsNextBtn) {
+        dom.authorsPager.hidden = totalAuthorPages <= 1;
+        dom.authorsPageInfo.textContent = `Page ${state.authorsPage + 1} / ${totalAuthorPages} (${formatInt(state.authorsTotal)})`;
+        dom.authorsPrevBtn.disabled = state.authorsPage <= 0;
+        dom.authorsNextBtn.disabled = state.authorsPage >= totalAuthorPages - 1;
       }
     } catch (_) {
-      dom.directoryAuthorsGrid.innerHTML = '<div class="search-loading-state">Authors index is building — try searching by author name in the search bar above.</div>';
+      dom.directoryAuthorsGrid.innerHTML = '<div class="search-loading-state">Authors index is loading&hellip;</div>';
     }
   }
 
@@ -4132,6 +4174,133 @@
     if (!btn) continue;
     btn.addEventListener("click", () => switchDirectoryTab(btn.dataset.dirTab));
   }
+  // Wire Section Pagers, Search Scope, and Indexed Sources Modal
+  if (dom.areasPrevBtn) {
+    dom.areasPrevBtn.addEventListener("click", () => {
+      if (state.areasPage > 0) { state.areasPage--; renderAtlasView(); }
+    });
+  }
+  if (dom.areasNextBtn) {
+    dom.areasNextBtn.addEventListener("click", () => {
+      state.areasPage++; renderAtlasView();
+    });
+  }
+  if (dom.authorsPrevBtn) {
+    dom.authorsPrevBtn.addEventListener("click", () => {
+      if (state.authorsPage > 0) { state.authorsPage--; loadAuthorsDirectory({ reset: false }); }
+    });
+  }
+  if (dom.authorsNextBtn) {
+    dom.authorsNextBtn.addEventListener("click", () => {
+      state.authorsPage++; loadAuthorsDirectory({ reset: false });
+    });
+  }
+  if (dom.searchScope) {
+    dom.searchScope.addEventListener("change", () => {
+      const scope = dom.searchScope.value;
+      if (scope === "authors") {
+        state.authorNorm = "";
+        state.kind = "";
+        state.correctionsOnly = false;
+        state.forceFeed = false;
+        state.authorsQuery = state.query;
+        if (dom.authorDirFilter) dom.authorDirFilter.value = state.query;
+        state.query = "";
+        updateWorkspaceView();
+        switchDirectoryTab("authors");
+        return;
+      }
+      state.authorNorm = "";
+      state.kind = scope === "papers" ? "manuscript" : (scope === "lean" ? "theorem" : "");
+      state.correctionsOnly = scope === "corrections";
+      state.forceFeed = Boolean(state.kind || state.correctionsOnly || state.query);
+      syncUrlQuery();
+      updateWorkspaceView();
+      runSearch({ resetOffset: true });
+    });
+  }
+
+  function renderSourcesModalList(filterText) {
+    if (!dom.sourcesModalList) return;
+    const repos = Array.isArray(state.manifest?.repos) ? state.manifest.repos : [];
+    const q = (filterText || "").toLowerCase().trim();
+    const filtered = repos.filter(r =>
+      !q ||
+      (r.repo || "").toLowerCase().includes(q) ||
+      (r.lab || "").toLowerCase().includes(q) ||
+      (r.description || "").toLowerCase().includes(q)
+    );
+    dom.sourcesModalList.textContent = "";
+    const frag = document.createDocumentFragment();
+    for (const r of filtered) {
+      const row = document.createElement("div");
+      row.className = "source-repo-row";
+      const info = document.createElement("div");
+      info.className = "source-repo-info";
+      const nm = document.createElement("div");
+      nm.className = "source-repo-name";
+      nm.textContent = r.repo;
+      const desc = document.createElement("p");
+      desc.className = "source-repo-desc";
+      const stats = [`${formatInt(r.decls || 0)} decls`, `${formatInt(r.files || 0)} files`];
+      if (r.manuscripts > 0) stats.push(`${formatInt(r.manuscripts)} papers`);
+      desc.textContent = `${r.lab} \u00b7 ${stats.join(" \u00b7 ")}${r.description ? " \u2014 " + r.description : ""}`;
+      info.append(nm, desc);
+
+      const acts = document.createElement("div");
+      acts.className = "source-repo-actions";
+      const filterBtn = document.createElement("button");
+      filterBtn.type = "button";
+      filterBtn.className = "tactile-btn tactile-btn--primary tactile-btn--xs";
+      filterBtn.textContent = "Filter index";
+      filterBtn.addEventListener("click", () => {
+        closeSourcesModal();
+        state.authorNorm = "";
+        state.lab = "";
+        state.repo = r.repo;
+        state.area = "";
+        state.subarea = "";
+        state.forceFeed = true;
+        syncUrlQuery();
+        updateWorkspaceView();
+        runSearch({ resetOffset: true });
+      });
+      const ghA = document.createElement("a");
+      ghA.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
+      ghA.href = `https://github.com/${r.repo}`;
+      ghA.target = "_blank";
+      ghA.rel = "noopener noreferrer";
+      ghA.textContent = "GitHub \u2197";
+      acts.append(filterBtn, ghA);
+
+      row.append(info, acts);
+      frag.appendChild(row);
+    }
+    dom.sourcesModalList.appendChild(frag);
+  }
+
+  function openSourcesModal() {
+    if (!dom.sourcesModal || !dom.sourcesBackdrop) return;
+    dom.sourcesBackdrop.hidden = false;
+    dom.sourcesModal.hidden = false;
+    if (dom.sourcesModalFilter) dom.sourcesModalFilter.value = "";
+    renderSourcesModalList("");
+    dom.sourcesClose?.focus();
+  }
+
+  function closeSourcesModal() {
+    if (!dom.sourcesModal || !dom.sourcesBackdrop) return;
+    dom.sourcesBackdrop.hidden = true;
+    dom.sourcesModal.hidden = true;
+  }
+
+  if (dom.openSourcesDrawerBtn) dom.openSourcesDrawerBtn.addEventListener("click", openSourcesModal);
+  if (dom.sourcesClose) dom.sourcesClose.addEventListener("click", closeSourcesModal);
+  if (dom.sourcesBackdrop) dom.sourcesBackdrop.addEventListener("click", closeSourcesModal);
+  if (dom.sourcesModalFilter) {
+    dom.sourcesModalFilter.addEventListener("input", () => renderSourcesModalList(dom.sourcesModalFilter.value));
+  }
+
   if (dom.atlasAreasMoreBtn) {
     dom.atlasAreasMoreBtn.addEventListener("click", () => {
       state.showAllAreas = true;

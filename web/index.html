@@ -110,7 +110,10 @@
         <div class="scholar-head">
           <div class="scholar-head-copy">
             <h1 class="hero-title">Frontier AI Lab Formal Math</h1>
-            <p class="hero-sub">Lean 4 papers &amp; mathematical manuscripts from Google DeepMind, OpenAI, Anthropic &amp; Axiom &mdash; running locally in TreeDB <code>js/wasm</code>.</p>
+            <p class="hero-sub">
+              Indexes <button id="open-sources-drawer-btn" class="inline-link-btn" type="button">113 public frontier math repos</button>
+              (Google DeepMind&rsquo;s 24k+ <code>formal-papers</code>, OpenAI, Anthropic &amp; GRH, Axiom CFSG, Alp&ouml;ge/Claude RH) &mdash; built in GitHub Actions by TreeDB into static object storage and lazily fetched in 128&nbsp;KiB blocks via OPFS as you search.
+            </p>
           </div>
           <div id="stat-tray" class="stat-tray" hidden aria-label="Corpus summary">
             <button id="stat-btn-decls" class="stat-pill" type="button" title="Browse all indexed Lean 4 declarations">
@@ -139,6 +142,13 @@
 
         <form class="search-form" id="search-form" role="search" autocomplete="off">
           <div class="search-row">
+            <select id="search-scope" class="search-scope-select" aria-label="Search scope">
+              <option value="all">Everything</option>
+              <option value="authors">Authors</option>
+              <option value="papers">Papers</option>
+              <option value="lean">Lean Proofs</option>
+              <option value="corrections">Lean Corrections</option>
+            </select>
             <div class="search-input-wrap">
               <svg class="search-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="7.5"/>
@@ -149,8 +159,8 @@
                 class="search-input"
                 type="search"
                 name="q"
-                placeholder="Search theorems, definitions, modules, authors, or citations&hellip;"
-                aria-label="Search Lean 4 declarations"
+                placeholder="Search theorems, papers, authors (e.g. Kaneko, Lester), or repos&hellip;"
+                aria-label="Search formalized math index"
                 spellcheck="false"
                 autocomplete="off"
                 disabled
@@ -245,6 +255,11 @@
             <div id="area-facets" class="area-list" role="group" aria-label="Filter by mathematical area"></div>
           </div>
 
+          <div id="author-facet-group" class="facet-group" hidden>
+            <span class="facet-group-label">Top authors</span>
+            <div id="author-facets" class="area-list" role="group" aria-label="Filter by author"></div>
+          </div>
+
           <div class="facet-group">
             <span class="facet-group-label">Declaration kind</span>
             <div id="kind-facets" class="kind-chips" role="group" aria-label="Filter by declaration kind"></div>
@@ -300,19 +315,20 @@
             </button>
           </div>
 
-          <!-- Directory Tab 1: Mathematical Areas (default) -->
+          <!-- Directory Tab 1: Mathematical Areas (default, paginated 12 per page) -->
           <div id="atlas-areas-section" class="atlas-section">
             <div class="atlas-section-head">
               <div>
-                <p class="eyebrow">DIRECTORY &middot; SORTED BY COUNT</p>
+                <p class="eyebrow">INDEX &middot; SORTED BY COUNT</p>
                 <h2 class="atlas-heading">Mathematical Areas</h2>
               </div>
-              <span id="atlas-areas-summary" class="atlas-summary tabular"></span>
+              <div class="section-pager" id="areas-pager" hidden>
+                <button id="areas-prev-btn" class="tactile-btn tactile-btn--secondary tactile-btn--xs" type="button">&larr; Prev</button>
+                <span id="areas-page-info" class="atlas-summary tabular"></span>
+                <button id="areas-next-btn" class="tactile-btn tactile-btn--secondary tactile-btn--xs" type="button">Next &rarr;</button>
+              </div>
             </div>
             <div id="atlas-areas-grid" class="atlas-grid"></div>
-            <div id="atlas-areas-more-wrap" class="load-more-wrap" hidden>
-              <button id="atlas-areas-more-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Show all areas</button>
-            </div>
           </div>
 
           <!-- Directory Tab 2: Sources & Repositories -->
@@ -328,30 +344,29 @@
             <div id="directory-repos-grid" class="atlas-grid"></div>
           </div>
 
-          <!-- Directory Tab 3: First-Class Authors & Collaboration Graph -->
-          <div id="directory-authors-section" class="atlas-section" hidden>
+          <!-- Directory Tab 3: First-Class Authors & Collaboration Graph (also visible on default homepage below Areas!) -->
+          <div id="directory-authors-section" class="atlas-section">
             <div class="atlas-section-head">
               <div>
-                <p class="eyebrow">ENTITIES &middot; SORTED BY FORMALIZED PAPERS</p>
+                <p class="eyebrow">INDEX &middot; SORTED BY FORMALIZED PAPERS</p>
                 <h2 class="atlas-heading">Authors &amp; Co-Author Network</h2>
               </div>
-              <input id="author-dir-filter" class="dir-filter-input" type="search" placeholder="Filter authors (e.g. Kaneko, Lester, Serre)&hellip;" aria-label="Filter authors">
+              <div class="section-head-right">
+                <input id="author-dir-filter" class="dir-filter-input" type="search" placeholder="Filter authors (e.g. Kaneko, Lester, Serre)&hellip;" aria-label="Filter authors">
+                <div class="section-pager" id="authors-pager" hidden>
+                  <button id="authors-prev-btn" class="tactile-btn tactile-btn--secondary tactile-btn--xs" type="button">&larr; Prev</button>
+                  <span id="authors-page-info" class="atlas-summary tabular"></span>
+                  <button id="authors-next-btn" class="tactile-btn tactile-btn--secondary tactile-btn--xs" type="button">Next &rarr;</button>
+                </div>
+              </div>
             </div>
             <div id="directory-authors-grid" class="atlas-grid"></div>
-            <div id="authors-more-wrap" class="load-more-wrap" hidden>
-              <button id="authors-more-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Load more authors</button>
-            </div>
           </div>
 
           <div id="atlas-spotlight-section" class="atlas-section" hidden>
-            <div class="atlas-section-head">
-              <div>
-                <p class="eyebrow">HIGHLIGHTS</p>
-                <h2 class="atlas-heading">Featured Theorems</h2>
-              </div>
-              <button id="atlas-browse-megas-btn" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button">Browse all declarations &rarr;</button>
-            </div>
             <div id="atlas-spotlight-grid" class="spotlight-grid"></div>
+            <button id="atlas-browse-megas-btn" type="button" hidden></button>
+            <span id="atlas-areas-summary" hidden></span>
           </div>
         </section>
 
@@ -523,6 +538,23 @@
       </section>
     </div>
   </aside>
+
+  <!-- Indexed Sources & Repositories Modal -->
+  <div id="sources-backdrop" class="opfs-backdrop" hidden></div>
+  <section id="sources-modal" class="opfs-modal tactile-card" role="dialog" aria-modal="true" aria-labelledby="sources-modal-title" hidden>
+    <div class="opfs-modal-header">
+      <div class="opfs-modal-header-meta">
+        <p class="eyebrow opfs-eyebrow">INDEXED SOURCES &middot; BUILT IN GITHUB ACTIONS BY TREEDB</p>
+        <h2 id="sources-modal-title" class="opfs-modal-title">Indexed Frontier Math Repositories</h2>
+      </div>
+      <button id="sources-close" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button" aria-label="Close Indexed Sources">Esc &times;</button>
+    </div>
+    <div class="opfs-modal-body">
+      <p class="sources-modal-intro">Every repository below is cloned and indexed automatically in GitHub Actions into a static TreeDB B+Tree + value-log pack on GitHub Pages, then lazily streamed in 128&nbsp;KiB HTTP Range blocks into your browser&rsquo;s OPFS cache. Click any repo to filter the index or open it on GitHub.</p>
+      <input id="sources-modal-filter" class="dir-filter-input" type="search" placeholder="Filter by lab, repository, or description&hellip;" aria-label="Filter indexed repositories" style="width:100%;margin-bottom:12px;">
+      <div id="sources-modal-list" class="sources-modal-list"></div>
+    </div>
+  </section>
 
   <!-- OPFS Storage & Live Piece-Map Inspector Modal -->
   <div id="opfs-backdrop" class="opfs-backdrop" hidden></div>
