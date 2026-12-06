@@ -4478,15 +4478,27 @@
       const coauthors = Array.isArray(author.coauthors) ? author.coauthors : [];
       if (coauthors.length > 0) {
         dom.authorGraphWrap.hidden = false;
-        dom.authorCoauthorsStrip.textContent = "";
-        for (const co of coauthors) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "facet-chip";
-          b.textContent = `${co.name} (${co.shared_papers})`;
-          b.addEventListener("click", () => enterAuthorRoom(co.norm));
-          dom.authorCoauthorsStrip.appendChild(b);
-        }
+        const renderCoauthors = (expanded) => {
+          dom.authorCoauthorsStrip.textContent = "";
+          const shown = expanded ? coauthors : coauthors.slice(0, 8);
+          for (const co of shown) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "facet-chip";
+            b.textContent = `${co.name} (${co.shared_papers})`;
+            b.addEventListener("click", () => enterAuthorRoom(co.norm));
+            dom.authorCoauthorsStrip.appendChild(b);
+          }
+          if (!expanded && coauthors.length > 8) {
+            const moreBtn = document.createElement("button");
+            moreBtn.type = "button";
+            moreBtn.className = "facet-chip facet-chip--more";
+            moreBtn.textContent = `+${coauthors.length - 8} more`;
+            moreBtn.addEventListener("click", () => renderCoauthors(true));
+            dom.authorCoauthorsStrip.appendChild(moreBtn);
+          }
+        };
+        renderCoauthors(false);
       } else {
         dom.authorGraphWrap.hidden = true;
       }
