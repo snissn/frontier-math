@@ -72,14 +72,14 @@ jobs:
           mkdir -p /tmp/site
           cp -r web/* /tmp/site/
           rm -rf /tmp/site/test
-          mkdir -p /tmp/site/wasm /tmp/site/data
+          mkdir -p /tmp/site/wasm /tmp/site/release
           cp /tmp/dist/wasm/treedb.wasm /tmp/site/wasm/
           cp /tmp/dist/wasm/wasm_exec.js /tmp/site/wasm/
-          cp /tmp/dist/data/manifest.json /tmp/site/data/
-          cp /tmp/dist/data/formal-papers-meta.tar.gz /tmp/site/data/
-          cp -r /tmp/dist/data/segments /tmp/site/data/
-          cp /tmp/dist/data/SHA256SUMS /tmp/site/data/
-          du -sh /tmp/site /tmp/site/data /tmp/site/wasm
+          cp /tmp/dist/data/manifest.json /tmp/site/release/
+          cp /tmp/dist/data/formal-papers-meta.tar.gz /tmp/site/release/
+          cp -r /tmp/dist/data/segments /tmp/site/release/
+          cp /tmp/dist/data/SHA256SUMS /tmp/site/release/
+          du -sh /tmp/site /tmp/site/release /tmp/site/wasm
 
       - name: Publish rolling GitHub Release (treedb-index-latest)
         env:
