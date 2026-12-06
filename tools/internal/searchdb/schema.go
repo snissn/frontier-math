@@ -280,6 +280,7 @@ type ProofGraphEdge struct {
 type PaperProofGraph struct {
 	Nodes      []ProofGraphNode `json:"nodes"`
 	Edges      []ProofGraphEdge `json:"edges"`
+	MainIDs    []uint32         `json:"mainIds,omitempty"`
 	TotalDecls int              `json:"totalDecls"`
 }
 

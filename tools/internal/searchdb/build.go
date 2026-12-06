@@ -66,6 +66,8 @@ const (
 	maxFeaturedCandidatesPerArea = 4
 	maxGraphNodesPerPaper        = 64
 	maxGraphEdgesPerPaper        = 200
+	maxMainFileTheorems          = 24
+	maxMainTheoremsPerPaper      = 3
 )
 
 type paperGraphDecl struct {
@@ -212,10 +214,21 @@ func insertFeaturedCandidate(pool []featuredCandidate, cand featuredCandidate) [
 	return pool
 }
 
+func isMainTheoremFile(path string) bool {
+	p := filepath.ToSlash(path)
+	return p == "Main.lean" || strings.HasSuffix(p, "/Main.lean") ||
+		p == "MainTheorem.lean" || strings.HasSuffix(p, "/MainTheorem.lean")
+}
+
+func isTheoremKind(kind string, mega bool) bool {
+	return mega || kind == "megatheorem" || kind == "theorem" || kind == "lemma"
+}
+
 // selectFileDecls keeps all landmark type/megatheorem declarations (structure,
-// class, inductive, abbrev, megatheorem, axiom) and fills up to maxPerFile
-// prioritizing explicitly annotated decls, defs, and documented theorems/lemmas
-// in source order.
+// class, inductive, abbrev, megatheorem, axiom), preserves theorems/lemmas in
+// Main.lean/MainTheorem.lean up to maxMainFileTheorems, and fills remaining
+// slots up to maxPerFile by prioritizing theorems/lemmas bottom-up (from the
+// end of the file backward) before helper defs, returning results in source order.
 func selectFileDecls(decls []leanparse.Decl, maxPerFile int) []leanparse.Decl {
 	if maxPerFile <= 0 || len(decls) <= maxPerFile {
 		return decls
@@ -234,7 +247,50 @@ func selectFileDecls(decls []leanparse.Decl, maxPerFile int) []leanparse.Decl {
 			}
 		}
 	}
-	fillPass := func(match func(leanparse.Decl) bool) {
+
+	// For Main.lean / MainTheorem.lean files, always preserve theorem/lemma/megatheorem
+	// declarations (bottom-up if there are more than cap) so main results are never truncated.
+	if len(decls) > 0 && isMainTheoremFile(decls[0].File) {
+		capThm := maxPerFile
+		if capThm < maxMainFileTheorems {
+			capThm = maxMainFileTheorems
+		}
+		thmKept := 0
+		for i, d := range decls {
+			if keep[i] && isTheoremKind(d.Kind, d.Mega) {
+				thmKept++
+			}
+		}
+		keepMainThms := func(match func(leanparse.Decl) bool) {
+			for i := len(decls) - 1; i >= 0; i-- {
+				if thmKept >= capThm {
+					return
+				}
+				if keep[i] || !match(decls[i]) {
+					continue
+				}
+				keep[i] = true
+				kept++
+				thmKept++
+			}
+		}
+		keepMainThms(func(d leanparse.Decl) bool { return d.Kind == "theorem" })
+		keepMainThms(func(d leanparse.Decl) bool { return d.Kind == "lemma" })
+	}
+
+	fillPassBottomUp := func(match func(leanparse.Decl) bool) {
+		for i := len(decls) - 1; i >= 0; i-- {
+			if kept >= maxPerFile {
+				return
+			}
+			if keep[i] || !match(decls[i]) {
+				continue
+			}
+			keep[i] = true
+			kept++
+		}
+	}
+	fillPassTopDown := func(match func(leanparse.Decl) bool) {
 		for i, d := range decls {
 			if kept >= maxPerFile {
 				return
@@ -246,12 +302,17 @@ func selectFileDecls(decls []leanparse.Decl, maxPerFile int) []leanparse.Decl {
 			kept++
 		}
 	}
-	fillPass(func(d leanparse.Decl) bool { return len(d.Refs) > 0 && d.Kind == "def" })
-	fillPass(func(d leanparse.Decl) bool { return len(d.Refs) > 0 })
-	fillPass(func(d leanparse.Decl) bool { return d.Kind == "def" && d.Doc != "" })
-	fillPass(func(d leanparse.Decl) bool { return d.Kind == "def" })
-	fillPass(func(d leanparse.Decl) bool { return (d.Kind == "theorem" || d.Kind == "lemma") && d.Doc != "" })
-	fillPass(func(d leanparse.Decl) bool { return true })
+
+	// Fill theorem/lemma slots bottom-up BEFORE helper defs so culminating
+	// theorems of every module are always preserved.
+	fillPassBottomUp(func(d leanparse.Decl) bool { return len(d.Refs) > 0 && isTheoremKind(d.Kind, d.Mega) })
+	fillPassBottomUp(func(d leanparse.Decl) bool { return d.Kind == "theorem" })
+	fillPassBottomUp(func(d leanparse.Decl) bool { return d.Kind == "lemma" })
+	fillPassTopDown(func(d leanparse.Decl) bool { return len(d.Refs) > 0 && d.Kind == "def" })
+	fillPassTopDown(func(d leanparse.Decl) bool { return len(d.Refs) > 0 })
+	fillPassTopDown(func(d leanparse.Decl) bool { return d.Kind == "def" && d.Doc != "" })
+	fillPassTopDown(func(d leanparse.Decl) bool { return d.Kind == "def" })
+	fillPassTopDown(func(d leanparse.Decl) bool { return true })
 
 	out := make([]leanparse.Decl, 0, kept)
 	for i, d := range decls {
@@ -1588,48 +1649,186 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 		return nil
 	}
 
+	inAdj := make(map[uint32][]uint32, len(decls))
+	outDegree := make(map[uint32]int, len(decls))
 	degree := make(map[uint32]int, len(decls))
 	for _, e := range edges {
+		inAdj[e.To] = append(inAdj[e.To], e.From)
+		outDegree[e.From]++
 		degree[e.From]++
 		degree[e.To]++
 	}
 
-	// Prioritize connected nodes (megatheorems > theorems/lemmas > others, then degree desc, then ID asc).
-	connected := make([]ProofGraphNode, 0, len(degree))
-	for id := range degree {
-		if n, ok := nodeByID[id]; ok {
-			connected = append(connected, n)
-		}
-	}
-	if len(connected) > maxGraphNodesPerPaper {
-		sort.Slice(connected, func(i, j int) bool {
-			ri := graphNodeKindRank(connected[i])
-			rj := graphNodeKindRank(connected[j])
-			if ri != rj {
-				return ri < rj
-			}
-			di := degree[connected[i].ID]
-			dj := degree[connected[j].ID]
-			if di != dj {
-				return di > dj
-			}
-			return connected[i].ID < connected[j].ID
-		})
-		connected = connected[:maxGraphNodesPerPaper]
-		kept := make(map[uint32]struct{}, len(connected))
-		for _, n := range connected {
-			kept[n.ID] = struct{}{}
-		}
-		filtered := edges[:0]
-		for _, e := range edges {
-			if _, okF := kept[e.From]; okF {
-				if _, okT := kept[e.To]; okT {
-					filtered = append(filtered, e)
+	countAncestors := func(start uint32) int {
+		visited := make(map[uint32]struct{}, 16)
+		visited[start] = struct{}{}
+		queue := []uint32{start}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, prev := range inAdj[cur] {
+				if _, ok := visited[prev]; !ok {
+					visited[prev] = struct{}{}
+					queue = append(queue, prev)
 				}
 			}
 		}
-		edges = filtered
+		return len(visited) - 1
 	}
+
+	// Identify up to maxMainTheoremsPerPaper (3) Main Theorem(s) for the paper.
+	// Candidates must have inDegree > 0 so backward prerequisite traversal is non-empty.
+	type mainCand struct {
+		node      ProofGraphNode
+		score     int
+		ancestors int
+	}
+
+	var mainFileCands []mainCand
+	var sinkThmCands []mainCand
+	var anyThmCands []mainCand
+	var fallbackDefCands []mainCand
+
+	for id, inList := range inAdj {
+		if len(inList) == 0 {
+			continue
+		}
+		n, ok := nodeByID[id]
+		if !ok {
+			continue
+		}
+		anc := countAncestors(id)
+		isMega := n.Mega || n.Kind == "megatheorem"
+		isMainFile := isMainTheoremFile(n.File)
+		isSink := outDegree[id] == 0
+
+		score := anc*100 + len(inList)*10
+		if isMega {
+			score += 1_000_000
+		}
+		if isMainFile {
+			if n.Kind == "theorem" || isMega {
+				score += 500_000
+			} else if n.Kind == "lemma" {
+				score += 300_000
+			}
+		}
+		if isSink {
+			score += 100_000
+		}
+		if n.Kind == "theorem" {
+			score += 5_000
+		}
+		c := mainCand{node: n, score: score, ancestors: anc}
+
+		if isTheoremKind(n.Kind, n.Mega) {
+			anyThmCands = append(anyThmCands, c)
+			if isMainFile {
+				mainFileCands = append(mainFileCands, c)
+			}
+			if isSink || isMega {
+				sinkThmCands = append(sinkThmCands, c)
+			}
+		} else {
+			fallbackDefCands = append(fallbackDefCands, c)
+		}
+	}
+
+	sortMainCands := func(cands []mainCand) {
+		sort.Slice(cands, func(i, j int) bool {
+			if cands[i].score != cands[j].score {
+				return cands[i].score > cands[j].score
+			}
+			if cands[i].ancestors != cands[j].ancestors {
+				return cands[i].ancestors > cands[j].ancestors
+			}
+			if cands[i].node.Line != cands[j].node.Line {
+				return cands[i].node.Line > cands[j].node.Line
+			}
+			return cands[i].node.ID < cands[j].node.ID
+		})
+	}
+
+	var chosenPool []mainCand
+	switch {
+	case len(mainFileCands) > 0:
+		chosenPool = mainFileCands
+	case len(sinkThmCands) > 0:
+		chosenPool = sinkThmCands
+	case len(anyThmCands) > 0:
+		chosenPool = anyThmCands
+	default:
+		chosenPool = fallbackDefCands
+	}
+	sortMainCands(chosenPool)
+
+	mainIDs := make([]uint32, 0, min(len(chosenPool), maxMainTheoremsPerPaper))
+	for i := 0; i < len(chosenPool) && len(mainIDs) < maxMainTheoremsPerPaper; i++ {
+		mainIDs = append(mainIDs, chosenPool[i].node.ID)
+	}
+	if len(mainIDs) == 0 {
+		return nil
+	}
+
+	// Goal-directed backward prerequisite BFS from mainIDs, bounded to
+	// maxGraphNodesPerPaper (64), preferring shortest paths to mainIDs and
+	// theorem/lemma nodes over trivial helper defs.
+	selectedDist := make(map[uint32]int, min(len(nodeByID), maxGraphNodesPerPaper))
+	frontier := make([]uint32, 0, len(mainIDs))
+	for _, id := range mainIDs {
+		if _, seen := selectedDist[id]; !seen {
+			selectedDist[id] = 0
+			frontier = append(frontier, id)
+		}
+	}
+	for dist := 1; len(frontier) > 0 && len(selectedDist) < maxGraphNodesPerPaper; dist++ {
+		nextSet := make(map[uint32]struct{}, len(frontier)*2)
+		for _, toID := range frontier {
+			for _, fromID := range inAdj[toID] {
+				if _, seen := selectedDist[fromID]; !seen {
+					nextSet[fromID] = struct{}{}
+				}
+			}
+		}
+		if len(nextSet) == 0 {
+			break
+		}
+		nextLevel := make([]uint32, 0, len(nextSet))
+		for id := range nextSet {
+			nextLevel = append(nextLevel, id)
+		}
+		sort.Slice(nextLevel, func(i, j int) bool {
+			ni, nj := nodeByID[nextLevel[i]], nodeByID[nextLevel[j]]
+			ri, rj := graphNodeKindRank(ni), graphNodeKindRank(nj)
+			if ri != rj {
+				return ri < rj
+			}
+			di := degree[ni.ID]
+			dj := degree[nj.ID]
+			if di != dj {
+				return di > dj
+			}
+			return ni.ID < nj.ID
+		})
+		remaining := maxGraphNodesPerPaper - len(selectedDist)
+		if len(nextLevel) > remaining {
+			nextLevel = nextLevel[:remaining]
+		}
+		for _, id := range nextLevel {
+			selectedDist[id] = dist
+		}
+		frontier = nextLevel
+	}
+
+	filtered := edges[:0]
+	for _, e := range edges {
+		if _, okF := selectedDist[e.From]; okF {
+			if _, okT := selectedDist[e.To]; okT {
+				filtered = append(filtered, e)
+			}
+		}
+	}
+	edges = filtered
 
 	if len(edges) == 0 {
 		return nil
@@ -1638,6 +1837,11 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 	if len(edges) > maxGraphEdgesPerPaper {
 		sort.Slice(edges, func(i, j int) bool {
 			ei, ej := edges[i], edges[j]
+			distI := max(selectedDist[ei.From], selectedDist[ei.To])
+			distJ := max(selectedDist[ej.From], selectedDist[ej.To])
+			if distI != distJ {
+				return distI < distJ
+			}
 			ri := min(graphNodeKindRank(nodeByID[ei.From]), graphNodeKindRank(nodeByID[ei.To]))
 			rj := min(graphNodeKindRank(nodeByID[ej.From]), graphNodeKindRank(nodeByID[ej.To]))
 			if ri != rj {
@@ -1657,7 +1861,7 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 	}
 
 	// Keep only nodes referenced by the final edge set, sorted deterministically.
-	finalSet := make(map[uint32]struct{}, len(connected))
+	finalSet := make(map[uint32]struct{}, len(selectedDist))
 	for _, e := range edges {
 		finalSet[e.From] = struct{}{}
 		finalSet[e.To] = struct{}{}
@@ -1666,6 +1870,12 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 	for id := range finalSet {
 		if n, ok := nodeByID[id]; ok {
 			nodes = append(nodes, n)
+		}
+	}
+	finalMainIDs := make([]uint32, 0, len(mainIDs))
+	for _, id := range mainIDs {
+		if _, ok := finalSet[id]; ok {
+			finalMainIDs = append(finalMainIDs, id)
 		}
 	}
 	sort.Slice(nodes, func(i, j int) bool {
@@ -1684,6 +1894,7 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 	return &PaperProofGraph{
 		Nodes:      nodes,
 		Edges:      edges,
+		MainIDs:    finalMainIDs,
 		TotalDecls: totalDecls,
 	}
 }

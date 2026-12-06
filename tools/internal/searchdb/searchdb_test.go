@@ -991,6 +991,9 @@ end PaperLib.Topology.Metric
 
 	// 3. Verify Engine.DeclDetail round-trip and error handling.
 	mainID := idByName["PaperLib.Algebra.Lie.A.main_theorem"]
+	if len(chainPaper.Graph.MainIDs) == 0 || chainPaper.Graph.MainIDs[0] != mainID {
+		t.Fatalf("expected Graph.MainIDs[0]=%d (main_theorem), got %+v", mainID, chainPaper.Graph.MainIDs)
+	}
 	dd, err := eng.DeclDetail(mainID)
 	if err != nil {
 		t.Fatalf("DeclDetail(%d): %v", mainID, err)
@@ -1013,5 +1016,255 @@ end PaperLib.Topology.Metric
 	}
 	if _, err := eng.DeclDetail(999999); err == nil {
 		t.Fatal("expected error for missing-block DeclDetail(999999)")
+	}
+}
+
+func TestMainTheoremGoalDirectedDAG_HaymanWu(t *testing.T) {
+	repo := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite("scripts/canonical_l2_taxonomy.json", `{
+  "schema_version": 1,
+  "areas": {"Analysis": {}}
+}`)
+
+	// AnalyticJordan.lean: >10 declarations (6 helper defs including disconnected pair CutCurve -> CutInv,
+	// plus 6 lemmas/theorems culminating in analytic_jordan_length_bound at the bottom).
+	mustWrite("PaperLib/Analysis/Complex/AnalyticJordan.lean", `module
+namespace HaymanWu.AnalyticJordan
+
+/-- Unrelated cut curve structure (always kept by selectFileDecls so buildPaperProofGraph must filter it). -/
+structure CutCurve (n : Nat) where
+  val : Nat
+
+/-- Unrelated inverse cut curve referencing CutCurve. -/
+abbrev CutInv (n : Nat) := CutCurve n
+
+def helperDefA (n : Nat) : Nat := n
+def helperDefB (n : Nat) : Nat := n
+def helperDefC (n : Nat) : Nat := n
+def helperDefD (n : Nat) : Nat := n
+
+lemma early_aux_1 (n : Nat) : n = n := rfl
+lemma early_aux_2 (n : Nat) : n = n := rfl
+lemma early_aux_3 (n : Nat) : n = n := rfl
+
+/-- Harmonic measure estimate on a Jordan domain. -/
+lemma harmonic_measure_estimate (n : Nat) : n = n := rfl
+
+/-- Decomposition of an analytic Jordan arc. -/
+lemma jordan_arc_decomposition (n : Nat) : n = n := by
+  exact harmonic_measure_estimate n
+
+/-- Length bound for analytic Jordan curves. -/
+theorem analytic_jordan_length_bound (n : Nat) : n = n := by
+  exact jordan_arc_decomposition n
+
+end HaymanWu.AnalyticJordan
+`)
+
+	// OymaLowerBound.lean: >10 declarations (6 helper defs including disconnected pair OymaGrid -> OymaCell,
+	// plus 5 lemmas/theorems culminating in oyma_lower_bound at the bottom).
+	mustWrite("PaperLib/Analysis/Complex/OymaLowerBound.lean", `module
+namespace HaymanWu.OymaLowerBound
+
+/-- Unrelated grid definition. -/
+def OymaGrid (n : Nat) : Nat := n + 2
+
+/-- Unrelated grid cell referencing OymaGrid. -/
+def OymaCell (n : Nat) : Nat := OymaGrid n + 2
+
+def oymaDefA (n : Nat) : Nat := n
+def oymaDefB (n : Nat) : Nat := n
+def oymaDefC (n : Nat) : Nat := n
+def oymaDefD (n : Nat) : Nat := n
+
+lemma oyma_aux_1 (n : Nat) : n = n := rfl
+lemma oyma_aux_2 (n : Nat) : n = n := rfl
+lemma oyma_aux_3 (n : Nat) : n = n := rfl
+
+/-- Spiral domain lower bound estimate. -/
+lemma oyma_spiral_estimate (n : Nat) : n = n := rfl
+
+/-- Oyma lower bound for the Hayman-Wu constant. -/
+theorem oyma_lower_bound (n : Nat) : n = n := by
+  exact oyma_spiral_estimate n
+
+end HaymanWu.OymaLowerBound
+`)
+
+	// Main.lean: >10 declarations (5 helper defs + 6 helper lemmas + 3 main theorems at the bottom).
+	mustWrite("PaperLib/Analysis/Complex/Main.lean", `module
+namespace HaymanWu.Main
+
+def mainDef1 (n : Nat) : Nat := n
+def mainDef2 (n : Nat) : Nat := n
+def mainDef3 (n : Nat) : Nat := n
+def mainDef4 (n : Nat) : Nat := n
+def mainDef5 (n : Nat) : Nat := n
+
+lemma main_setup_1 (n : Nat) : n = n := rfl
+lemma main_setup_2 (n : Nat) : n = n := rfl
+lemma main_setup_3 (n : Nat) : n = n := rfl
+lemma main_setup_4 (n : Nat) : n = n := rfl
+lemma main_setup_5 (n : Nat) : n = n := rfl
+lemma main_setup_6 (n : Nat) : n = n := rfl
+
+/-- Upper bound for the Hayman-Wu constant. -/
+theorem haymanWu_upper_bound (n : Nat) : n = n := by
+  exact analytic_jordan_length_bound n
+
+/-- Exact value of the Hayman-Wu constant equals pi^2. -/
+theorem haymanWuConstant_eq_pi_sq (n : Nat) : n = n := by
+  have h1 := haymanWu_upper_bound n
+  have h2 := oyma_lower_bound n
+  exact h1
+
+/-- Real-valued corollary for the Hayman-Wu constant. -/
+theorem haymanWuConstant_toReal_eq_pi_sq (n : Nat) : n = n := by
+  exact haymanWuConstant_eq_pi_sq n
+
+end HaymanWu.Main
+`)
+
+	citationJSON := func(mod string) string {
+		return fmt.Sprintf(`{"relation":"exactMatch","object":[{"location":{"module":"%s"}}],"subject":[{"uri":"https://arxiv.org/abs/2608.12844","citation":{"title":"The Hayman-Wu Constant is pi^2","author":[{"family":"Author","given":"A."}],"issued":{"date-parts":[[2026]]},"DOI":"10.48550/arXiv.2608.12844"}}]}`, mod) + "\n"
+	}
+	mustWrite("annotations/PaperLib/Analysis/Complex/AnalyticJordan.jsonl", citationJSON("PaperLib.Analysis.Complex.AnalyticJordan"))
+	mustWrite("annotations/PaperLib/Analysis/Complex/OymaLowerBound.jsonl", citationJSON("PaperLib.Analysis.Complex.OymaLowerBound"))
+	mustWrite("annotations/PaperLib/Analysis/Complex/Main.jsonl", citationJSON("PaperLib.Analysis.Complex.Main"))
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	_, err := BuildIndex(BuildOptions{
+		RepoDir:         repo,
+		WorkDir:         workDir,
+		CommitSHA:       "haymanwu123",
+		MaxDeclsPerFile: 7,
+		Workers:         2,
+	})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+
+	eng, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// 1. Verify selectFileDecls preserved Main.lean bottom theorems and helper module theorems.
+	mainMod, err := eng.Module("PaperLib.Analysis.Complex.Main")
+	if err != nil {
+		t.Fatalf("Module(Main): %v", err)
+	}
+	mainShorts := make(map[string]bool, len(mainMod.Decls))
+	for _, d := range mainMod.Decls {
+		mainShorts[d.Short] = true
+	}
+	for _, want := range []string{"haymanWu_upper_bound", "haymanWuConstant_eq_pi_sq", "haymanWuConstant_toReal_eq_pi_sq"} {
+		if !mainShorts[want] {
+			t.Fatalf("expected Main.lean to preserve %q under MaxDeclsPerFile=7, got %+v", want, mainMod.Decls)
+		}
+	}
+
+	ajMod, err := eng.Module("PaperLib.Analysis.Complex.AnalyticJordan")
+	if err != nil {
+		t.Fatalf("Module(AnalyticJordan): %v", err)
+	}
+	ajShorts := make(map[string]bool, len(ajMod.Decls))
+	for _, d := range ajMod.Decls {
+		ajShorts[d.Short] = true
+	}
+	for _, want := range []string{"CutCurve", "CutInv", "harmonic_measure_estimate", "jordan_arc_decomposition", "analytic_jordan_length_bound"} {
+		if !ajShorts[want] {
+			t.Fatalf("expected AnalyticJordan.lean to preserve %q, got %+v", want, ajMod.Decls)
+		}
+	}
+
+	oymaMod, err := eng.Module("PaperLib.Analysis.Complex.OymaLowerBound")
+	if err != nil {
+		t.Fatalf("Module(OymaLowerBound): %v", err)
+	}
+	oymaShorts := make(map[string]bool, len(oymaMod.Decls))
+	for _, d := range oymaMod.Decls {
+		oymaShorts[d.Short] = true
+	}
+	for _, want := range []string{"oyma_spiral_estimate", "oyma_lower_bound"} {
+		if !oymaShorts[want] {
+			t.Fatalf("expected OymaLowerBound.lean to preserve bottom theorem/lemma %q, got %+v", want, oymaMod.Decls)
+		}
+	}
+
+	// 2. Verify PaperDetail.Graph identifies main theorem(s) and builds goal-directed prerequisite DAG.
+	areaDetail, err := eng.AreaDetail("Analysis", "")
+	if err != nil || len(areaDetail.Papers) != 1 {
+		t.Fatalf("AreaDetail(Analysis): err=%v papers=%+v", err, areaDetail)
+	}
+	paperDetail, err := eng.PaperDetail(areaDetail.Papers[0].ID, 60)
+	if err != nil {
+		t.Fatalf("PaperDetail: %v", err)
+	}
+	if paperDetail.Graph == nil {
+		t.Fatalf("expected non-nil PaperDetail.Graph")
+	}
+	if len(paperDetail.Graph.MainIDs) == 0 {
+		t.Fatalf("expected non-empty Graph.MainIDs")
+	}
+
+	idByShort := make(map[string]uint32, len(paperDetail.Graph.Nodes))
+	shortByID := make(map[uint32]string, len(paperDetail.Graph.Nodes))
+	for _, n := range paperDetail.Graph.Nodes {
+		idByShort[n.Short] = n.ID
+		shortByID[n.ID] = n.Short
+	}
+
+	mainIDSet := make(map[string]bool, len(paperDetail.Graph.MainIDs))
+	for _, id := range paperDetail.Graph.MainIDs {
+		mainIDSet[shortByID[id]] = true
+	}
+	for _, wantMain := range []string{"haymanWu_upper_bound", "haymanWuConstant_eq_pi_sq", "haymanWuConstant_toReal_eq_pi_sq"} {
+		if !mainIDSet[wantMain] {
+			t.Fatalf("expected %q in Graph.MainIDs, got %+v (resolved: %+v)", wantMain, paperDetail.Graph.MainIDs, mainIDSet)
+		}
+	}
+
+	edgeSet := make(map[[2]uint32]bool, len(paperDetail.Graph.Edges))
+	for _, e := range paperDetail.Graph.Edges {
+		edgeSet[[2]uint32{e.From, e.To}] = true
+	}
+	wantEdges := [][2]string{
+		{"harmonic_measure_estimate", "jordan_arc_decomposition"},
+		{"jordan_arc_decomposition", "analytic_jordan_length_bound"},
+		{"analytic_jordan_length_bound", "haymanWu_upper_bound"},
+		{"haymanWu_upper_bound", "haymanWuConstant_eq_pi_sq"},
+		{"oyma_spiral_estimate", "oyma_lower_bound"},
+		{"oyma_lower_bound", "haymanWuConstant_eq_pi_sq"},
+		{"haymanWuConstant_eq_pi_sq", "haymanWuConstant_toReal_eq_pi_sq"},
+	}
+	for _, we := range wantEdges {
+		fromID, okF := idByShort[we[0]]
+		toID, okT := idByShort[we[1]]
+		if !okF || !okT {
+			t.Fatalf("missing node for prerequisite edge %s -> %s (nodes: %+v)", we[0], we[1], paperDetail.Graph.Nodes)
+		}
+		if !edgeSet[[2]uint32{fromID, toID}] {
+			t.Fatalf("expected prerequisite edge %s (%d) -> %s (%d), got edges=%+v", we[0], fromID, we[1], toID, paperDetail.Graph.Edges)
+		}
+	}
+
+	// 3. Verify unrelated disconnected definition pairs are excluded from the goal-directed DAG.
+	for _, excluded := range []string{"CutCurve", "CutInv", "OymaGrid", "OymaCell"} {
+		if _, present := idByShort[excluded]; present {
+			t.Fatalf("expected disconnected def %q to be excluded from Graph.Nodes, got nodes=%+v", excluded, paperDetail.Graph.Nodes)
+		}
 	}
 }
