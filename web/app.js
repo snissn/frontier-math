@@ -251,6 +251,30 @@
         handleCacheStatusPush(msg.status);
         return;
       }
+      if (msg.type === "index_stale") {
+        hideError();
+        setStatus("New index deployed \u00b7 syncing\u2026", "syncing");
+        return;
+      }
+      if (msg.type === "index_rehydrated") {
+        const merged = Object.assign({}, state.manifest || {}, msg.fileManifest || {}, msg.manifest || {});
+        state.manifest = merged;
+        if (msg.cacheStatus) {
+          handleCacheStatusPush(msg.cacheStatus);
+        }
+        renderManifestStats(merged);
+        hideError();
+        setStatus("Index Updated", "ready");
+        // Refresh sidebar facet counts asynchronously to match the new deploy.
+        rpc({ op: "stats" }).then(statsRes => {
+          if (!statsRes) return;
+          if (Array.isArray(statsRes.labs)) state.allLabs = statsRes.labs;
+          if (Array.isArray(statsRes.areas)) state.allAreas = statsRes.areas;
+          if (Array.isArray(statsRes.kinds)) state.allKinds = statsRes.kinds;
+          renderFacets();
+        }).catch(() => {});
+        return;
+      }
       const entry = pendingRpcs.get(msg.id);
       if (!entry) return;
       pendingRpcs.delete(msg.id);
@@ -779,6 +803,7 @@
       const hydrateRes = await rpc({
         op: "hydrate",
         store: STORE_NAME,
+        manifestUrl: new URL(MANIFEST_URL, window.location.href).href,
         packUrl,
         sha256,
         forceFullPack,
@@ -3533,6 +3558,31 @@
     state.area = initialArea;
     state.subarea = initialSubarea;
   }
+
+  // Proactively check for a newer deployed manifest when a long-lived tab returns to foreground.
+  let lastHiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      lastHiddenAt = Date.now();
+      return;
+    }
+    if (!state.ready || state.hydrating) return;
+    if (!lastHiddenAt || Date.now() - lastHiddenAt < 180000) return;
+    lastHiddenAt = 0;
+    fetch(MANIFEST_URL, { cache: "no-store" })
+      .then(r => (r.ok ? r.json() : null))
+      .then(fresh => {
+        if (!fresh || !state.manifest || state.hydrating) return;
+        const curMeta = state.manifest.meta_sha256 || "";
+        const curPack = state.manifest.pack_sha256 || "";
+        const newMeta = fresh.meta_sha256 || "";
+        const newPack = fresh.pack_sha256 || "";
+        if ((newMeta && curMeta && newMeta !== curMeta) || (newPack && curPack && newPack !== curPack)) {
+          hydrateAndBoot({ force: false });
+        }
+      })
+      .catch(() => {});
+  });
 
   // Release OPFS Web Lock & sync handles immediately when navigating or refreshing.
   window.addEventListener("pagehide", () => {
