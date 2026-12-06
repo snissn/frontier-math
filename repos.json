@@ -25,6 +25,23 @@
       "branch": "main",
       "mode": "anthropic-projects",
       "description": "Self-contained Lean 4 paper formalizations (zeta23, lattices, eth, vp-vnp, 3sum-apsp, isp-hilbert-spaces)"
+    },
+    {
+      "id": "anthropic-grh-lean",
+      "lab": "Anthropic",
+      "repo": "lsernau/grh-lean",
+      "branch": "main",
+      "mode": "anthropic-projects",
+      "description": "Anthropic / Claude shorter Lean 4 proof of the Riemann Hypothesis and GRH for Dirichlet L-functions (readable + compact editions)"
+    },
+    {
+      "id": "alpoge-riemann-hypothesis",
+      "lab": "Alpöge / Claude",
+      "repo": "leanprover-community/riemann-hypothesis",
+      "branch": "main",
+      "mode": "axiom-paper",
+      "max_decls_per_file": 3,
+      "description": "Levent Alpöge's Lean 4 formalization of the Riemann Hypothesis and Dirichlet GRH (with Claude, Nov 2026) and community cleanup"
     }
   ],
   "orgs": [
