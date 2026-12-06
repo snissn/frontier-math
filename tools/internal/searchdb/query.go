@@ -34,20 +34,20 @@ type Engine struct {
 	db       ReadStore
 	manifest Manifest
 
-	mu              sync.RWMutex
-	facetsLoaded    bool
-	labLists        map[string][]uint32
-	areaLists       map[string][]uint32
-	kindLists       map[string][]uint32
-	megaList        []uint32
-	carrierList     []uint32
-	correctionList  []uint32
-	megaSet         map[uint32]struct{}
-	carrierSet      map[uint32]struct{}
-	modRefsCache    map[string][]leanparse.Ref
-	atlas           *AtlasData
-	authorsCache    []AuthorSummary
-	authorsLoaded   bool
+	mu             sync.RWMutex
+	facetsLoaded   bool
+	labLists       map[string][]uint32
+	areaLists      map[string][]uint32
+	kindLists      map[string][]uint32
+	megaList       []uint32
+	carrierList    []uint32
+	correctionList []uint32
+	megaSet        map[uint32]struct{}
+	carrierSet     map[uint32]struct{}
+	modRefsCache   map[string][]leanparse.Ref
+	atlas          *AtlasData
+	authorsCache   []AuthorSummary
+	authorsLoaded  bool
 
 	vecChecked bool
 	vecMeta    *VectorMeta
@@ -1159,11 +1159,60 @@ func (e *Engine) PaperDetail(paperID string, limit int) (*PaperDetailResult, err
 	if len(ids) > total {
 		total = len(ids)
 	}
+
+	var graph *PaperProofGraph
+	graphRaw, err := e.db.Get(KeyPaperGraph(paperID))
+	if err != nil {
+		return nil, fmt.Errorf("read paper_graph %s: %w", paperID, err)
+	}
+	if len(graphRaw) > 0 {
+		var g PaperProofGraph
+		if err := json.Unmarshal(graphRaw, &g); err != nil {
+			return nil, fmt.Errorf("parse paper_graph %s: %w", paperID, err)
+		}
+		if len(g.Edges) > 0 {
+			graph = &g
+		}
+	}
+
 	return &PaperDetailResult{
 		Paper:     paper,
 		Decls:     decls,
 		Total:     total,
+		Graph:     graph,
 		ElapsedMS: elapsedMs(start),
+	}, nil
+}
+
+// DeclDetail hydrates a single declaration by its positive uint32 ID via
+// `dblk:<(id-1)/64>` and loads all sibling declarations in its module.
+func (e *Engine) DeclDetail(id uint32) (*DeclDetailResult, error) {
+	start := time.Now()
+	if id == 0 {
+		return nil, errors.New("decl id must be > 0")
+	}
+	recs, err := e.hydrateDecls([]uint32{id}, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(recs) == 0 {
+		return nil, fmt.Errorf("decl %d not found", id)
+	}
+	decl := recs[0]
+	moduleDecls := []DeclRecord{}
+	if decl.Module != "" {
+		modRes, err := e.Module(decl.Module)
+		if err != nil {
+			return nil, err
+		}
+		if len(modRes.Decls) > 0 {
+			moduleDecls = modRes.Decls
+		}
+	}
+	return &DeclDetailResult{
+		Decl:        decl,
+		ModuleDecls: moduleDecls,
+		ElapsedMS:   elapsedMs(start),
 	}, nil
 }
 

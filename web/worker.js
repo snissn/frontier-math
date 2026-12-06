@@ -1424,11 +1424,18 @@ self.onmessage = e => {
                 case "atlas":
                 case "areaDetail":
                 case "paper":
+                case "decl":
                 case "authors":
                 case "authorDetail":
                 case "randomMega": {
                     if (!dbOpened) {
                         throw makeCodedError("WORKER_ERROR", "TreeDB database is not open");
+                    }
+                    if (req.op === "decl") {
+                        const declId = req.declId;
+                        if (typeof declId !== "number" || !Number.isInteger(declId) || declId < 1 || declId > 0xffffffff) {
+                            throw makeCodedError("WORKER_ERROR", "declId parameter must be a positive uint32");
+                        }
                     }
                     queryTelemetry = { hits: 0, misses: 0, netBytes: 0, recentBySeg: new Map() };
                     const wasmReq = (req.op === "paper" && req.paperId)

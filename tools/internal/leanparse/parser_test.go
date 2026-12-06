@@ -1,8 +1,10 @@
 package leanparse
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -129,5 +131,92 @@ func TestTaxonomyAndAnnotations(t *testing.T) {
 	refs := ann.Lookup("PaperLib.Algebra.Lie.Test", "PaperLib.LieAlgebra.Heisenberg", "Heisenberg")
 	if len(refs) != 1 || refs[0].Title != "Lie Groups" || refs[0].Authors != "Hall" || refs[0].Year != 2015 || refs[0].DOI != "10.1007/test" {
 		t.Fatalf("unexpected refs: %+v", refs)
+	}
+}
+
+func TestParseSource_BodyRefsExtractionAndJSONOmission(t *testing.T) {
+	src := `module
+namespace PaperLib.Algebra.Lie
+
+/-- Base helper lemma. -/
+lemma base_lemma (n : Nat) : n = n := by
+  -- fake_line_comment_ref should be ignored
+  /- fake_block_comment_ref
+     /- nested_comment_ref -/
+     still_in_block_comment -/
+  let msg := "fake_string_ref \"escaped_string_ref\""
+  exact rfl
+
+/-- Intermediate lemma without naming helpers in doc. -/
+lemma mid_lemma (n : Nat) : n = n := by
+  have h := PaperLib.Algebra.Lie.base_lemma n
+  exact h
+
+private lemma hidden_boundary_lemma : True := by
+  exact leaked_from_private
+
+instance : Inhabited Nat where
+  default := leaked_from_instance
+
+example : True := by
+  exact leaked_from_example
+
+/-- Final theorem calling mid_lemma and dot notation. -/
+theorem final_thm (n : Nat) : n = n := by
+  have h1 := mid_lemma n
+  exact h1
+
+end PaperLib.Algebra.Lie
+-- Trailing code after end should not leak
+def trailing_ignored : Nat := leaked_after_end
+`
+	decls := ParseSource(src, "PaperLib/Algebra/Lie/Chain.lean", nil, nil)
+	if len(decls) != 4 {
+		t.Fatalf("expected 4 decls (base_lemma, mid_lemma, final_thm, trailing_ignored), got %d: %+v", len(decls), decls)
+	}
+
+	// base_lemma should NOT contain comment refs, string refs, keywords, or self-name.
+	for _, forbidden := range []string{
+		"fake_line_comment_ref",
+		"fake_block_comment_ref",
+		"nested_comment_ref",
+		"still_in_block_comment",
+		"fake_string_ref",
+		"escaped_string_ref",
+		"base_lemma",
+		"PaperLib.Algebra.Lie.base_lemma",
+		"exact",
+		"rfl",
+	} {
+		if slices.Contains(decls[0].BodyRefs, forbidden) {
+			t.Fatalf("base_lemma BodyRefs unexpectedly contains %q: %v", forbidden, decls[0].BodyRefs)
+		}
+	}
+
+	// mid_lemma should reference base_lemma (both qualified and short) and MUST NOT leak from private/instance/example.
+	if !slices.Contains(decls[1].BodyRefs, "PaperLib.Algebra.Lie.base_lemma") || !slices.Contains(decls[1].BodyRefs, "base_lemma") {
+		t.Fatalf("mid_lemma BodyRefs missing base_lemma: %v", decls[1].BodyRefs)
+	}
+	for _, leaked := range []string{"leaked_from_private", "leaked_from_instance", "leaked_from_example", "mid_lemma"} {
+		if slices.Contains(decls[1].BodyRefs, leaked) {
+			t.Fatalf("mid_lemma BodyRefs leaked %q across boundary: %v", leaked, decls[1].BodyRefs)
+		}
+	}
+
+	// final_thm should reference mid_lemma and stop at `end`.
+	if !slices.Contains(decls[2].BodyRefs, "mid_lemma") {
+		t.Fatalf("final_thm BodyRefs missing mid_lemma: %v", decls[2].BodyRefs)
+	}
+	if slices.Contains(decls[2].BodyRefs, "leaked_after_end") {
+		t.Fatalf("final_thm BodyRefs leaked across end boundary: %v", decls[2].BodyRefs)
+	}
+
+	// BodyRefs must be omitted from JSON serialization (json:"-").
+	encoded, err := json.Marshal(decls[1])
+	if err != nil {
+		t.Fatalf("json.Marshal(decl): %v", err)
+	}
+	if strings.Contains(string(encoded), "BodyRefs") || strings.Contains(string(encoded), "body_refs") || strings.Contains(string(encoded), "base_lemma") {
+		t.Fatalf("BodyRefs leaked into JSON: %s", string(encoded))
 	}
 }

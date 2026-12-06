@@ -813,3 +813,205 @@ end PaperLib.Topology.MetricSpace
 		t.Fatalf("Search(Subarea) parity mismatch:\nlocal=%+v\nremote=%+v", lSub, rSub)
 	}
 }
+
+func TestPaperProofGraphAndDeclDetail(t *testing.T) {
+	repo := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite("scripts/canonical_l2_taxonomy.json", `{
+  "schema_version": 1,
+  "areas": {"Algebra": {}, "Topology": {}}
+}`)
+
+	// Paper A (multi-hop proof-body chain, zero helper names in sig/doc) + same-module collision test.
+	mustWrite("PaperLib/Algebra/Lie/ChainA.lean", `module
+namespace PaperLib.Algebra.Lie.A
+
+/-- Foundational identity. -/
+lemma base_lemma (n : Nat) : n = n := by
+  exact rfl
+
+/-- Auxiliary step in module A. -/
+lemma local_aux (n : Nat) : n = n := by
+  exact base_lemma n
+
+/-- Intermediate step. -/
+lemma mid_lemma (n : Nat) : n = n := by
+  have h1 := base_lemma n
+  have h2 := local_aux n
+  exact h1
+
+/-- Main result of the paper. -/
+megatheorem main_theorem (n : Nat) : n = n := by
+  have h := mid_lemma n
+  exact h
+
+end PaperLib.Algebra.Lie.A
+`)
+
+	mustWrite("PaperLib/Algebra/Lie/ChainB.lean", `module
+namespace PaperLib.Algebra.Lie.B
+
+/-- Auxiliary step in module B with same short name as module A. -/
+lemma local_aux (n : Nat) : n = n := by
+  exact rfl
+
+/-- Uses same-module local_aux (short) and module A base_lemma (qualified). -/
+theorem cross_module_thm (n : Nat) : n = n := by
+  have h1 := local_aux n
+  have h2 := PaperLib.Algebra.Lie.A.base_lemma n
+  exact h1
+
+end PaperLib.Algebra.Lie.B
+`)
+
+	// Paper B: declarations with zero intra-paper dependencies -> paper_graph must be omitted.
+	mustWrite("PaperLib/Topology/Metric/Isolated.lean", `module
+namespace PaperLib.Topology.Metric
+
+/-- Standalone result one. -/
+theorem isolated_one (n : Nat) : n = n := rfl
+
+/-- Standalone result two. -/
+theorem isolated_two (n : Nat) : n = n := rfl
+
+end PaperLib.Topology.Metric
+`)
+
+	mustWrite("annotations/PaperLib/Algebra/Lie/ChainA.jsonl",
+		`{"relation":"exactMatch","object":[{"location":{"module":"PaperLib.Algebra.Lie.ChainA"}}],"subject":[{"uri":"https://doi.org/10.1000/chain","citation":{"title":"Multi-Hop Proof Chains","author":[{"family":"Noether","given":"E."}],"issued":{"date-parts":[[1921]]},"DOI":"10.1000/chain"}}]}
+`)
+	mustWrite("annotations/PaperLib/Algebra/Lie/ChainB.jsonl",
+		`{"relation":"exactMatch","object":[{"location":{"module":"PaperLib.Algebra.Lie.ChainB"}}],"subject":[{"uri":"https://doi.org/10.1000/chain","citation":{"title":"Multi-Hop Proof Chains","author":[{"family":"Noether","given":"E."}],"issued":{"date-parts":[[1921]]},"DOI":"10.1000/chain"}}]}
+`)
+	mustWrite("annotations/PaperLib/Topology/Metric/Isolated.jsonl",
+		`{"relation":"exactMatch","object":[{"location":{"module":"PaperLib.Topology.Metric.Isolated"}}],"subject":[{"uri":"https://doi.org/10.1000/isolated","citation":{"title":"Isolated Theorems","author":[{"family":"Hausdorff","given":"F."}],"issued":{"date-parts":[[1914]]},"DOI":"10.1000/isolated"}}]}
+`)
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	_, err := BuildIndex(BuildOptions{
+		RepoDir:   repo,
+		WorkDir:   workDir,
+		CommitSHA: "graph123",
+		Workers:   2,
+	})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+
+	eng, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// Locate Paper A and Paper B IDs via AreaDetail.
+	algDetail, err := eng.AreaDetail("Algebra", "")
+	if err != nil || len(algDetail.Papers) != 1 {
+		t.Fatalf("AreaDetail(Algebra): err=%v papers=%+v", err, algDetail)
+	}
+	chainPaperID := algDetail.Papers[0].ID
+
+	topoDetail, err := eng.AreaDetail("Topology", "")
+	if err != nil || len(topoDetail.Papers) != 1 {
+		t.Fatalf("AreaDetail(Topology): err=%v papers=%+v", err, topoDetail)
+	}
+	isolatedPaperID := topoDetail.Papers[0].ID
+
+	// 1. Verify Paper A has a real multi-hop PaperProofGraph.
+	chainPaper, err := eng.PaperDetail(chainPaperID, 60)
+	if err != nil {
+		t.Fatalf("PaperDetail(chain): %v", err)
+	}
+	if chainPaper.Graph == nil {
+		t.Fatalf("expected non-nil Graph for chain paper, got nil")
+	}
+	if chainPaper.Graph.TotalDecls != 6 {
+		t.Fatalf("expected Graph.TotalDecls=6, got %d", chainPaper.Graph.TotalDecls)
+	}
+
+	idByName := make(map[string]uint32, len(chainPaper.Graph.Nodes))
+	for _, n := range chainPaper.Graph.Nodes {
+		idByName[n.Name] = n.ID
+	}
+	edgeSet := make(map[[2]uint32]bool, len(chainPaper.Graph.Edges))
+	for _, e := range chainPaper.Graph.Edges {
+		edgeSet[[2]uint32{e.From, e.To}] = true
+	}
+
+	wantEdges := [][2]string{
+		{"PaperLib.Algebra.Lie.A.base_lemma", "PaperLib.Algebra.Lie.A.local_aux"},
+		{"PaperLib.Algebra.Lie.A.base_lemma", "PaperLib.Algebra.Lie.A.mid_lemma"},
+		{"PaperLib.Algebra.Lie.A.local_aux", "PaperLib.Algebra.Lie.A.mid_lemma"},
+		{"PaperLib.Algebra.Lie.A.mid_lemma", "PaperLib.Algebra.Lie.A.main_theorem"},
+		// Same-module preference on short-name collision: ChainB.cross_module_thm -> ChainB.local_aux (not ChainA.local_aux)
+		{"PaperLib.Algebra.Lie.B.local_aux", "PaperLib.Algebra.Lie.B.cross_module_thm"},
+		// Cross-module qualified ref: ChainB.cross_module_thm -> ChainA.base_lemma
+		{"PaperLib.Algebra.Lie.A.base_lemma", "PaperLib.Algebra.Lie.B.cross_module_thm"},
+	}
+	for _, we := range wantEdges {
+		fromID, okF := idByName[we[0]]
+		toID, okT := idByName[we[1]]
+		if !okF || !okT {
+			t.Fatalf("missing node for edge %s -> %s (nodes: %+v)", we[0], we[1], chainPaper.Graph.Nodes)
+		}
+		if !edgeSet[[2]uint32{fromID, toID}] {
+			t.Fatalf("expected edge %s (%d) -> %s (%d), got edges=%+v", we[0], fromID, we[1], toID, chainPaper.Graph.Edges)
+		}
+	}
+	// Verify ChainA.local_aux did NOT falsely connect to ChainB.cross_module_thm.
+	if edgeSet[[2]uint32{idByName["PaperLib.Algebra.Lie.A.local_aux"], idByName["PaperLib.Algebra.Lie.B.cross_module_thm"]}] {
+		t.Fatalf("short-name collision should prefer same-module local_aux, got cross-module edge")
+	}
+
+	// 2. Verify Paper B (0 edges) omits paper_graph:<id> in TreeDB and returns Graph == nil.
+	rawGraph, err := eng.db.Get(KeyPaperGraph(isolatedPaperID))
+	if err != nil {
+		t.Fatalf("db.Get(KeyPaperGraph(isolated)): %v", err)
+	}
+	if len(rawGraph) != 0 {
+		t.Fatalf("expected paper_graph:%s to be omitted for 0-edge paper, got %d bytes", isolatedPaperID, len(rawGraph))
+	}
+	isoPaper, err := eng.PaperDetail(isolatedPaperID, 60)
+	if err != nil {
+		t.Fatalf("PaperDetail(isolated): %v", err)
+	}
+	if isoPaper.Graph != nil {
+		t.Fatalf("expected nil Graph for 0-edge paper, got %+v", isoPaper.Graph)
+	}
+
+	// 3. Verify Engine.DeclDetail round-trip and error handling.
+	mainID := idByName["PaperLib.Algebra.Lie.A.main_theorem"]
+	dd, err := eng.DeclDetail(mainID)
+	if err != nil {
+		t.Fatalf("DeclDetail(%d): %v", mainID, err)
+	}
+	if dd.Decl.ID != mainID || dd.Decl.Short != "main_theorem" || !dd.Decl.Mega {
+		t.Fatalf("unexpected DeclDetail.Decl: %+v", dd.Decl)
+	}
+	if len(dd.Decl.Refs) != 1 || dd.Decl.Refs[0].PaperID != chainPaperID {
+		t.Fatalf("expected hydrated modrefs on DeclDetail.Decl, got %+v", dd.Decl.Refs)
+	}
+	if len(dd.ModuleDecls) != 4 {
+		t.Fatalf("expected 4 ModuleDecls in ChainA, got %d: %+v", len(dd.ModuleDecls), dd.ModuleDecls)
+	}
+
+	if _, err := eng.DeclDetail(0); err == nil {
+		t.Fatal("expected error for DeclDetail(0)")
+	}
+	if _, err := eng.DeclDetail(uint32(eng.Manifest().TotalDecls + 1)); err == nil {
+		t.Fatal("expected error for out-of-range DeclDetail(TotalDecls+1)")
+	}
+	if _, err := eng.DeclDetail(999999); err == nil {
+		t.Fatal("expected error for missing-block DeclDetail(999999)")
+	}
+}

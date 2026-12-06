@@ -183,15 +183,15 @@ type AreaAtlasEntry struct {
 
 // PaperSummary describes a deduplicated cited work across PaperLib declarations.
 type PaperSummary struct {
-	ID           string   `json:"id"`
-	Title        string   `json:"title"`
-	Authors      string   `json:"authors,omitempty"`
-	Year         int      `json:"year,omitempty"`
-	DOI          string   `json:"doi,omitempty"`
-	URL          string   `json:"url,omitempty"`
-	Area         string   `json:"area,omitempty"`
-	Subareas     []string `json:"subareas,omitempty"`
-	Modules      []string `json:"modules,omitempty"`
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Authors        string   `json:"authors,omitempty"`
+	Year           int      `json:"year,omitempty"`
+	DOI            string   `json:"doi,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	Area           string   `json:"area,omitempty"`
+	Subareas       []string `json:"subareas,omitempty"`
+	Modules        []string `json:"modules,omitempty"`
 	Decls          int      `json:"decls"`
 	Megatheorems   int      `json:"megatheorems"`
 	HasCorrection  bool     `json:"has_correction,omitempty"`
@@ -257,12 +257,46 @@ type AreaDetailResult struct {
 	ElapsedMS float64        `json:"elapsedMs"`
 }
 
+// ProofGraphNode is a compact node in a paper's precomputed proof dependency DAG.
+type ProofGraphNode struct {
+	ID     uint32 `json:"id"`
+	Name   string `json:"name"`
+	Short  string `json:"short"`
+	Kind   string `json:"kind"`
+	Mega   bool   `json:"mega,omitempty"`
+	Line   int    `json:"line"`
+	Module string `json:"module"`
+	File   string `json:"file"`
+}
+
+// ProofGraphEdge is a directed dependency edge (From is referenced by To).
+type ProofGraphEdge struct {
+	From uint32 `json:"from"`
+	To   uint32 `json:"to"`
+}
+
+// PaperProofGraph is stored under `paper_graph:<paperID>` when a paper has at
+// least one resolved intra-paper proof-body dependency edge.
+type PaperProofGraph struct {
+	Nodes      []ProofGraphNode `json:"nodes"`
+	Edges      []ProofGraphEdge `json:"edges"`
+	TotalDecls int              `json:"totalDecls"`
+}
+
 // PaperDetailResult is returned by Engine.PaperDetail.
 type PaperDetailResult struct {
-	Paper     PaperSummary `json:"paper"`
-	Decls     []DeclRecord `json:"decls"`
-	Total     int          `json:"total"`
-	ElapsedMS float64      `json:"elapsedMs"`
+	Paper     PaperSummary     `json:"paper"`
+	Decls     []DeclRecord     `json:"decls"`
+	Total     int              `json:"total"`
+	Graph     *PaperProofGraph `json:"graph,omitempty"`
+	ElapsedMS float64          `json:"elapsedMs"`
+}
+
+// DeclDetailResult is returned by Engine.DeclDetail.
+type DeclDetailResult struct {
+	Decl        DeclRecord   `json:"decl"`
+	ModuleDecls []DeclRecord `json:"moduleDecls"`
+	ElapsedMS   float64      `json:"elapsedMs"`
 }
 
 // RandomMegaResult is returned by Engine.RandomMega.
@@ -320,6 +354,10 @@ func KeyPaperMeta(paperID string) []byte {
 
 func KeyPaperDecls(paperID string) []byte {
 	return []byte("paper_decls:" + paperID)
+}
+
+func KeyPaperGraph(paperID string) []byte {
+	return []byte("paper_graph:" + paperID)
 }
 
 func KeyKind(kind string) []byte {
