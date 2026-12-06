@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -158,15 +159,132 @@ func ParseOpenAIContents(contentsPath, repoSlug, branch string) ([]Decl, error) 
 	return out, nil
 }
 
+type formalizationMeta struct {
+	Title   string
+	Authors []string
+	Year    int
+	URL     string
+	ArXiv   string
+	Venue   string
+}
+
+func unquoteYAMLValue(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+		v = v[1 : len(v)-1]
+	}
+	v = strings.ReplaceAll(v, `\"`, `"`)
+	return strings.TrimSpace(v)
+}
+
+// parseFormalizationYAML reads Google DeepMind formalization.yaml metadata
+// (sources[0].title, authors, year, url, arxiv, venue) without external deps.
+func parseFormalizationYAML(dir string) *formalizationMeta {
+	raw, err := os.ReadFile(filepath.Join(dir, "formalization.yaml"))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var meta formalizationMeta
+	inSources := false
+	inAuthors := false
+	inFirstSource := false
+	lines := strings.Split(string(raw), "\n")
+	for _, rawLine := range lines {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(rawLine) - len(strings.TrimLeft(rawLine, " "))
+		if indent == 0 {
+			if strings.HasPrefix(trimmed, "sources:") {
+				inSources = true
+				inAuthors = false
+				inFirstSource = false
+			} else if inSources {
+				break
+			}
+			continue
+		}
+		if !inSources {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "- ") && indent <= 2 {
+			if inFirstSource {
+				break
+			}
+			inFirstSource = true
+			inAuthors = false
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
+			if strings.HasPrefix(rest, "title:") {
+				meta.Title = unquoteYAMLValue(strings.TrimPrefix(rest, "title:"))
+			}
+			continue
+		}
+		if !inFirstSource {
+			continue
+		}
+		if inAuthors {
+			if strings.HasPrefix(trimmed, "- ") {
+				a := unquoteYAMLValue(strings.TrimPrefix(trimmed, "- "))
+				if a != "" {
+					meta.Authors = append(meta.Authors, a)
+				}
+				continue
+			}
+			inAuthors = false
+		}
+		switch {
+		case strings.HasPrefix(trimmed, "title:"):
+			if meta.Title == "" {
+				meta.Title = unquoteYAMLValue(strings.TrimPrefix(trimmed, "title:"))
+			}
+		case strings.HasPrefix(trimmed, "authors:"):
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "authors:"))
+			if rest == "" {
+				inAuthors = true
+			} else if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+				for _, part := range strings.Split(rest[1:len(rest)-1], ",") {
+					if a := unquoteYAMLValue(part); a != "" {
+						meta.Authors = append(meta.Authors, a)
+					}
+				}
+			} else if a := unquoteYAMLValue(rest); a != "" {
+				meta.Authors = append(meta.Authors, a)
+			}
+		case strings.HasPrefix(trimmed, "year:"):
+			yStr := unquoteYAMLValue(strings.TrimPrefix(trimmed, "year:"))
+			if y, yerr := strconv.Atoi(yStr); yerr == nil && y > 0 {
+				meta.Year = y
+			}
+		case strings.HasPrefix(trimmed, "url:"):
+			if meta.URL == "" {
+				meta.URL = unquoteYAMLValue(strings.TrimPrefix(trimmed, "url:"))
+			}
+		case strings.HasPrefix(trimmed, "arxiv:"):
+			meta.ArXiv = unquoteYAMLValue(strings.TrimPrefix(trimmed, "arxiv:"))
+		case strings.HasPrefix(trimmed, "venue:"):
+			meta.Venue = unquoteYAMLValue(strings.TrimPrefix(trimmed, "venue:"))
+		}
+	}
+	if meta.Title == "" && len(meta.Authors) == 0 {
+		return nil
+	}
+	return &meta
+}
+
 // ParseProjectReadme extracts a manuscript/overview Decl from a project README.md
-// (used for anthropics/formal-math subdirectories and AxiomMath repositories).
+// and formalization.yaml (used for DeepMind era papers, anthropics/formal-math, and AxiomMath repos).
 func ParseProjectReadme(dir, relPrefix, repoSlug, branch, lab, fallbackTitle, repoDesc string) *Decl {
 	if branch == "" {
 		branch = "main"
 	}
+	fmeta := parseFormalizationYAML(dir)
 	readmePath := filepath.Join(dir, "README.md")
 	raw, err := os.ReadFile(readmePath)
 	title := strings.TrimSpace(fallbackTitle)
+	if fmeta != nil && fmeta.Title != "" {
+		title = cleanHTMLAndMath(fmeta.Title)
+	}
 	abstract := strings.TrimSpace(repoDesc)
 
 	if err == nil && len(raw) > 0 {
@@ -223,6 +341,33 @@ func ParseProjectReadme(dir, relPrefix, repoSlug, branch, lab, fallbackTitle, re
 	url := fmt.Sprintf("https://github.com/%s/blob/%s/%s", repoSlug, branch, targetRel)
 	area := InferMathArea(title, abstract)
 
+	refAuthors := lab
+	refYear := 2026
+	refURL := url
+	sig := ""
+	if fmeta != nil {
+		if len(fmeta.Authors) > 0 {
+			refAuthors = strings.Join(fmeta.Authors, ", ")
+			sig = refAuthors
+		}
+		if fmeta.Year > 0 {
+			refYear = fmeta.Year
+			if sig != "" {
+				sig += fmt.Sprintf(" (%d)", fmeta.Year)
+			}
+		}
+		if fmeta.Venue != "" {
+			if sig != "" {
+				sig += " · " + fmeta.Venue
+			} else {
+				sig = fmeta.Venue
+			}
+		}
+		if fmeta.URL != "" {
+			refURL = fmeta.URL
+		}
+	}
+
 	return &Decl{
 		Name:    title,
 		Short:   title,
@@ -232,15 +377,16 @@ func ParseProjectReadme(dir, relPrefix, repoSlug, branch, lab, fallbackTitle, re
 		Module:  repoSlug,
 		File:    targetRel,
 		Line:    1,
+		Sig:     sig,
 		Doc:     abstract,
 		Lab:     lab,
 		Repo:    repoSlug,
 		URL:     url,
 		Refs: []Ref{{
 			Title:   title,
-			Authors: lab,
-			Year:    2026,
-			URL:     url,
+			Authors: refAuthors,
+			Year:    refYear,
+			URL:     refURL,
 		}},
 	}
 }
