@@ -20,9 +20,9 @@ import (
 
 const (
 	DefaultPackFileName = "formal-papers-treedb.tar.gz"
-	DefaultMaxPackMB    = 95
-	MaxIndexDBBytes     = 64 << 20 // 64 MiB hard ceiling for browser Wasm heap
-	maxUnpackedTotal    = 512 << 20
+	DefaultMaxPackMB    = 750
+	MaxIndexDBBytes     = 128 << 20 // 128 MiB ceiling for browser Wasm heap
+	maxUnpackedTotal    = 2 << 30   // 2 GiB unpacked ceiling for multi-lab index verify
 )
 
 type packEntry struct {
