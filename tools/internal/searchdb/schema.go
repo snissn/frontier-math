@@ -28,6 +28,7 @@ var (
 	KeyManifest         = []byte("meta:manifest")
 	KeyAtlas            = []byte("meta:atlas")
 	KeyAuthorsDirectory = []byte("meta:authors")
+	KeyFacetsBundle     = []byte("meta:facets")
 	KeyMegaAll          = []byte("mega:all")
 	KeyCarrierAll       = []byte("carrier:all")
 	KeyCorrectionAll    = []byte("correction:all")
@@ -439,6 +440,158 @@ func DecodePostings(data []byte) ([]uint32, error) {
 		prev = cur
 	}
 	return out, nil
+}
+
+const facetsBundleMagic = "FCT1"
+
+// FacetsBundle holds all precomputed facet posting lists packed under meta:facets.
+type FacetsBundle struct {
+	Labs       map[string][]uint32
+	Areas      map[string][]uint32
+	Kinds      map[string][]uint32
+	Mega       []uint32
+	Carrier    []uint32
+	Correction []uint32
+}
+
+// EncodeFacetsBundle packs all facet posting lists into a compact binary format
+// using length-prefixed varint-delta sections (reusing EncodePostings, zero JSON).
+func EncodeFacetsBundle(b *FacetsBundle) []byte {
+	buf := make([]byte, 0, 1024)
+	buf = append(buf, facetsBundleMagic...)
+
+	appendPostings := func(ids []uint32) {
+		enc := EncodePostings(ids)
+		buf = binary.AppendUvarint(buf, uint64(len(enc)))
+		buf = append(buf, enc...)
+	}
+	appendMap := func(m map[string][]uint32) {
+		buf = binary.AppendUvarint(buf, uint64(len(m)))
+		if len(m) == 0 {
+			return
+		}
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			buf = binary.AppendUvarint(buf, uint64(len(k)))
+			buf = append(buf, k...)
+			appendPostings(m[k])
+		}
+	}
+
+	if b == nil {
+		appendMap(nil)
+		appendMap(nil)
+		appendMap(nil)
+		appendPostings(nil)
+		appendPostings(nil)
+		appendPostings(nil)
+		return buf
+	}
+	appendMap(b.Labs)
+	appendMap(b.Areas)
+	appendMap(b.Kinds)
+	appendPostings(b.Mega)
+	appendPostings(b.Carrier)
+	appendPostings(b.Correction)
+	return buf
+}
+
+// DecodeFacetsBundle unpacks a binary facets bundle produced by EncodeFacetsBundle.
+func DecodeFacetsBundle(data []byte) (*FacetsBundle, error) {
+	if len(data) < len(facetsBundleMagic) || string(data[:len(facetsBundleMagic)]) != facetsBundleMagic {
+		return nil, errors.New("corrupt facets bundle: invalid magic")
+	}
+	rem := data[len(facetsBundleMagic):]
+
+	readUvarint := func() (uint64, error) {
+		v, n := binary.Uvarint(rem)
+		if n <= 0 {
+			return 0, errors.New("corrupt facets bundle: invalid varint")
+		}
+		rem = rem[n:]
+		return v, nil
+	}
+	readBytes := func() ([]byte, error) {
+		l, err := readUvarint()
+		if err != nil {
+			return nil, err
+		}
+		if l > uint64(len(rem)) {
+			return nil, errors.New("corrupt facets bundle: truncated section")
+		}
+		out := rem[:l]
+		rem = rem[l:]
+		return out, nil
+	}
+	readPostings := func() ([]uint32, error) {
+		raw, err := readBytes()
+		if err != nil {
+			return nil, err
+		}
+		return DecodePostings(raw)
+	}
+	readMap := func() (map[string][]uint32, error) {
+		cnt, err := readUvarint()
+		if err != nil {
+			return nil, err
+		}
+		if cnt > uint64(len(rem)) {
+			return nil, errors.New("corrupt facets bundle: map count exceeds payload")
+		}
+		m := make(map[string][]uint32, cnt)
+		for i := uint64(0); i < cnt; i++ {
+			nameBytes, err := readBytes()
+			if err != nil {
+				return nil, err
+			}
+			ids, err := readPostings()
+			if err != nil {
+				return nil, err
+			}
+			m[string(nameBytes)] = ids
+		}
+		return m, nil
+	}
+
+	labs, err := readMap()
+	if err != nil {
+		return nil, err
+	}
+	areas, err := readMap()
+	if err != nil {
+		return nil, err
+	}
+	kinds, err := readMap()
+	if err != nil {
+		return nil, err
+	}
+	mega, err := readPostings()
+	if err != nil {
+		return nil, err
+	}
+	carrier, err := readPostings()
+	if err != nil {
+		return nil, err
+	}
+	correction, err := readPostings()
+	if err != nil {
+		return nil, err
+	}
+	if len(rem) != 0 {
+		return nil, errors.New("corrupt facets bundle: trailing bytes")
+	}
+	return &FacetsBundle{
+		Labs:       labs,
+		Areas:      areas,
+		Kinds:      kinds,
+		Mega:       mega,
+		Carrier:    carrier,
+		Correction: correction,
+	}, nil
 }
 
 // IntersectPostings intersects two sorted uint32 slices, returning a new slice.

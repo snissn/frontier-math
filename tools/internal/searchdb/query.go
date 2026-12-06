@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/leanparse"
@@ -18,6 +19,7 @@ const (
 	maxPrefixExpansionTokens = 32
 	prefixExpandThreshold    = 25
 	maxRankHydrate           = 250
+	defaultGetManyWorkers    = 16
 )
 
 // ReadStore is the minimal read-only TreeDB surface needed by Engine.
@@ -122,6 +124,65 @@ func (e *Engine) loadPostings(key []byte) ([]uint32, error) {
 	return DecodePostings(raw)
 }
 
+// getMany fetches multiple keys concurrently with bounded worker parallelism,
+// preserving exact key order and returning the first error encountered.
+func (e *Engine) getMany(keys [][]byte, maxWorkers int) ([][]byte, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	if len(keys) == 1 {
+		v, err := e.db.Get(keys[0])
+		if err != nil {
+			return nil, err
+		}
+		return [][]byte{v}, nil
+	}
+	workers := maxWorkers
+	if workers <= 0 {
+		workers = defaultGetManyWorkers
+	}
+	if workers > len(keys) {
+		workers = len(keys)
+	}
+
+	results := make([][]byte, len(keys))
+	var nextIdx atomic.Int64
+	var failed atomic.Bool
+	var errOnce sync.Once
+	var firstErr error
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				if failed.Load() {
+					return
+				}
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(keys) {
+					return
+				}
+				val, err := e.db.Get(keys[idx])
+				if err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						failed.Store(true)
+					})
+					return
+				}
+				results[idx] = val
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return results, nil
+}
+
 func (e *Engine) ensureFacets() error {
 	e.mu.RLock()
 	if e.facetsLoaded {
@@ -135,49 +196,104 @@ func (e *Engine) ensureFacets() error {
 	if e.facetsLoaded {
 		return nil
 	}
+
+	// Fast path: load all facet posting lists in a single read from meta:facets.
+	rawBundle, err := e.db.Get(KeyFacetsBundle)
+	if err != nil {
+		return fmt.Errorf("read meta:facets: %w", err)
+	}
+	if len(rawBundle) > 0 {
+		bundle, err := DecodeFacetsBundle(rawBundle)
+		if err != nil {
+			return fmt.Errorf("decode meta:facets: %w", err)
+		}
+		e.labLists = bundle.Labs
+		e.areaLists = bundle.Areas
+		e.kindLists = bundle.Kinds
+		e.megaList = bundle.Mega
+		e.megaSet = make(map[uint32]struct{}, len(bundle.Mega))
+		for _, id := range bundle.Mega {
+			e.megaSet[id] = struct{}{}
+		}
+		e.carrierList = bundle.Carrier
+		e.carrierSet = make(map[uint32]struct{}, len(bundle.Carrier))
+		for _, id := range bundle.Carrier {
+			e.carrierSet[id] = struct{}{}
+		}
+		e.correctionList = bundle.Correction
+		e.facetsLoaded = true
+		return nil
+	}
+
+	// Legacy fallback for older packs without meta:facets: fetch all individual
+	// facet keys in parallel via getMany.
+	totalKeys := len(e.manifest.Labs) + len(e.manifest.Areas) + len(e.manifest.Kinds) + 3
+	keys := make([][]byte, 0, totalKeys)
+	for _, l := range e.manifest.Labs {
+		keys = append(keys, KeyLab(l.Name))
+	}
+	for _, a := range e.manifest.Areas {
+		keys = append(keys, KeyArea(a.Name))
+	}
+	for _, k := range e.manifest.Kinds {
+		keys = append(keys, KeyKind(k.Name))
+	}
+	keys = append(keys, KeyMegaAll, KeyCarrierAll, KeyCorrectionAll)
+
+	rawVals, err := e.getMany(keys, defaultGetManyWorkers)
+	if err != nil {
+		return err
+	}
+
+	pos := 0
 	e.labLists = make(map[string][]uint32, len(e.manifest.Labs))
 	for _, l := range e.manifest.Labs {
-		ids, err := e.loadPostings(KeyLab(l.Name))
+		ids, err := DecodePostings(rawVals[pos])
 		if err != nil {
 			return err
 		}
 		e.labLists[l.Name] = ids
+		pos++
 	}
 	e.areaLists = make(map[string][]uint32, len(e.manifest.Areas))
 	for _, a := range e.manifest.Areas {
-		ids, err := e.loadPostings(KeyArea(a.Name))
+		ids, err := DecodePostings(rawVals[pos])
 		if err != nil {
 			return err
 		}
 		e.areaLists[a.Name] = ids
+		pos++
 	}
 	e.kindLists = make(map[string][]uint32, len(e.manifest.Kinds))
 	for _, k := range e.manifest.Kinds {
-		ids, err := e.loadPostings(KeyKind(k.Name))
+		ids, err := DecodePostings(rawVals[pos])
 		if err != nil {
 			return err
 		}
 		e.kindLists[k.Name] = ids
+		pos++
 	}
-	mega, err := e.loadPostings(KeyMegaAll)
+	mega, err := DecodePostings(rawVals[pos])
 	if err != nil {
 		return err
 	}
+	pos++
 	e.megaList = mega
 	e.megaSet = make(map[uint32]struct{}, len(mega))
 	for _, id := range mega {
 		e.megaSet[id] = struct{}{}
 	}
-	carrier, err := e.loadPostings(KeyCarrierAll)
+	carrier, err := DecodePostings(rawVals[pos])
 	if err != nil {
 		return err
 	}
+	pos++
 	e.carrierList = carrier
 	e.carrierSet = make(map[uint32]struct{}, len(carrier))
 	for _, id := range carrier {
 		e.carrierSet[id] = struct{}{}
 	}
-	corr, err := e.loadPostings(KeyCorrectionAll)
+	corr, err := DecodePostings(rawVals[pos])
 	if err != nil {
 		return err
 	}
@@ -837,27 +953,39 @@ func (e *Engine) hydrateDecls(ids []uint32, includeModRefs bool) ([]DeclRecord, 
 	if len(ids) == 0 {
 		return []DeclRecord{}, nil
 	}
-	blocks := make(map[uint32][]DeclRecord, len(ids)/4+1)
+	seenBlocks := make(map[uint32]uint32, len(ids)/4+1)
+	uniqueBlockIDs := make([]uint32, 0, len(ids)/4+1)
 	for _, id := range ids {
 		if id == 0 {
 			return nil, errors.New("invalid decl id 0")
 		}
 		blockID := (id - 1) / DeclBlockSize
-		if _, ok := blocks[blockID]; ok {
-			continue
+		if _, ok := seenBlocks[blockID]; !ok {
+			seenBlocks[blockID] = id
+			uniqueBlockIDs = append(uniqueBlockIDs, blockID)
 		}
-		raw, err := e.db.Get(KeyDeclBlock(blockID))
-		if err != nil {
-			return nil, fmt.Errorf("get decl block %d: %w", blockID, err)
-		}
+	}
+
+	keys := make([][]byte, len(uniqueBlockIDs))
+	for i, bid := range uniqueBlockIDs {
+		keys[i] = KeyDeclBlock(bid)
+	}
+	rawBlocks, err := e.getMany(keys, defaultGetManyWorkers)
+	if err != nil {
+		return nil, fmt.Errorf("get decl blocks: %w", err)
+	}
+
+	blocks := make(map[uint32][]DeclRecord, len(uniqueBlockIDs))
+	for i, bid := range uniqueBlockIDs {
+		raw := rawBlocks[i]
 		if len(raw) == 0 {
-			return nil, fmt.Errorf("missing decl block %d (for id %d)", blockID, id)
+			return nil, fmt.Errorf("missing decl block %d (for id %d)", bid, seenBlocks[bid])
 		}
 		var blk []DeclRecord
 		if err := json.Unmarshal(raw, &blk); err != nil {
-			return nil, fmt.Errorf("unmarshal decl block %d: %w", blockID, err)
+			return nil, fmt.Errorf("unmarshal decl block %d: %w", bid, err)
 		}
-		blocks[blockID] = blk
+		blocks[bid] = blk
 	}
 
 	out := make([]DeclRecord, 0, len(ids))
@@ -883,43 +1011,67 @@ func (e *Engine) hydrateDecls(ids []uint32, includeModRefs bool) ([]DeclRecord, 
 }
 
 func (e *Engine) attachModRefs(recs []DeclRecord) error {
+	var missingMods []string
+	var seenMissing map[string]struct{}
+
+	e.mu.RLock()
 	for i := range recs {
 		if len(recs[i].Refs) > 0 || recs[i].Module == "" {
 			continue
 		}
-		refs, err := e.getModRefs(recs[i].Module)
-		if err != nil {
-			return err
+		mod := recs[i].Module
+		if _, cached := e.modRefsCache[mod]; cached {
+			continue
 		}
-		if len(refs) > 0 {
+		if seenMissing == nil {
+			seenMissing = make(map[string]struct{}, 8)
+		}
+		if _, dup := seenMissing[mod]; !dup {
+			seenMissing[mod] = struct{}{}
+			missingMods = append(missingMods, mod)
+		}
+	}
+	e.mu.RUnlock()
+
+	if len(missingMods) > 0 {
+		keys := make([][]byte, len(missingMods))
+		for i, mod := range missingMods {
+			keys[i] = KeyModRefs(mod)
+		}
+		rawVals, err := e.getMany(keys, defaultGetManyWorkers)
+		if err != nil {
+			return fmt.Errorf("get modrefs: %w", err)
+		}
+		decodedByMod := make(map[string][]leanparse.Ref, len(missingMods))
+		for i, mod := range missingMods {
+			raw := rawVals[i]
+			var decoded []leanparse.Ref
+			if len(raw) > 0 {
+				if err := json.Unmarshal(raw, &decoded); err != nil {
+					return fmt.Errorf("unmarshal modrefs %s: %w", mod, err)
+				}
+				populateRefPaperIDs(decoded)
+			}
+			decodedByMod[mod] = decoded
+		}
+		e.mu.Lock()
+		for mod, refs := range decodedByMod {
+			e.modRefsCache[mod] = refs
+		}
+		e.mu.Unlock()
+	}
+
+	e.mu.RLock()
+	for i := range recs {
+		if len(recs[i].Refs) > 0 || recs[i].Module == "" {
+			continue
+		}
+		if refs := e.modRefsCache[recs[i].Module]; len(refs) > 0 {
 			recs[i].Refs = refs
 		}
 	}
-	return nil
-}
-
-func (e *Engine) getModRefs(module string) ([]leanparse.Ref, error) {
-	e.mu.RLock()
-	refs, cached := e.modRefsCache[module]
 	e.mu.RUnlock()
-	if cached {
-		return refs, nil
-	}
-	raw, err := e.db.Get(KeyModRefs(module))
-	if err != nil {
-		return nil, fmt.Errorf("get modrefs %s: %w", module, err)
-	}
-	var decoded []leanparse.Ref
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &decoded); err != nil {
-			return nil, fmt.Errorf("unmarshal modrefs %s: %w", module, err)
-		}
-		populateRefPaperIDs(decoded)
-	}
-	e.mu.Lock()
-	e.modRefsCache[module] = decoded
-	e.mu.Unlock()
-	return decoded, nil
+	return nil
 }
 
 // Module returns all declarations indexed for the given Lean module name.

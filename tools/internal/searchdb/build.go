@@ -1235,6 +1235,27 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		}
 		inBatch++
 	}
+	// Write compact bundled facets (meta:facets) alongside individual keys so
+	// cold browser queries load all facet posting lists in a single read while
+	// preserving backward compatibility with legacy readers.
+	facetsBundleBytes := EncodeFacetsBundle(&FacetsBundle{
+		Labs:       labPostings,
+		Areas:      areaPostings,
+		Kinds:      kindPostings,
+		Mega:       megaPostings,
+		Carrier:    carrierPostings,
+		Correction: correctionPostings,
+	})
+	if err := batch.Set(KeyFacetsBundle, facetsBundleBytes); err != nil {
+		_ = batch.Close()
+		return nil, fmt.Errorf("write facets bundle: %w", err)
+	}
+	inBatch++
+	if inBatch >= batchSize {
+		if err := flushBatch(); err != nil {
+			return nil, fmt.Errorf("flush facets bundle batch: %w", err)
+		}
+	}
 
 	// Write area_papers:<Area> (top 150 per area).
 	areaNames := make([]string, 0, len(areaPostings))
