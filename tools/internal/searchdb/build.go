@@ -3,6 +3,7 @@
 package searchdb
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -39,6 +40,7 @@ type BuildOptions struct {
 	CommitSHA       string
 	Workers         int
 	MaxDeclsPerFile int
+	SemanticDocsOut string
 }
 
 type fileTask struct {
@@ -489,6 +491,61 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 	var nextID uint32
 	annotatedCount := 0
 	modRefsWritten := make(map[string]struct{}, len(tasks))
+
+	// Optional semantic docs exporter (capped at 32,768 high-signal docs so
+	// vector search stays < 15 ms in browser WASM and <= 8 MiB in TreeDB).
+	const maxSemanticDocs = 32768
+	var semFile *os.File
+	var semWriter *bufio.Writer
+	semWritten := 0
+	if opts.SemanticDocsOut != "" {
+		f, err := os.Create(opts.SemanticDocsOut)
+		if err != nil {
+			_ = batch.Close()
+			return nil, fmt.Errorf("create semantic docs file: %w", err)
+		}
+		semFile = f
+		semWriter = bufio.NewWriterSize(f, 256<<10)
+		defer func() {
+			if semWriter != nil {
+				_ = semWriter.Flush()
+			}
+			if semFile != nil {
+				_ = semFile.Close()
+			}
+		}()
+	}
+	emitSemanticDoc := func(rec *DeclRecord, priority bool) {
+		if semWriter == nil || semWritten >= maxSemanticDocs {
+			return
+		}
+		if !priority && semWritten >= maxSemanticDocs/2 {
+			return
+		}
+		if !priority && rec.Doc == "" {
+			return
+		}
+		var sb strings.Builder
+		sb.WriteString(rec.Short)
+		if rec.Area != "" {
+			sb.WriteByte(' ')
+			sb.WriteString(rec.Area)
+		}
+		if rec.Doc != "" {
+			sb.WriteByte(' ')
+			sb.WriteString(rec.Doc)
+		}
+		if len(rec.Refs) > 0 && rec.Refs[0].Title != "" {
+			sb.WriteByte(' ')
+			sb.WriteString(rec.Refs[0].Title)
+		}
+		line, err := json.Marshal(SemanticDoc{ID: rec.ID, Text: sb.String()})
+		if err == nil {
+			_, _ = semWriter.Write(line)
+			_ = semWriter.WriteByte('\n')
+			semWritten++
+		}
+	}
 	curBlock := make([]DeclRecord, 0, DeclBlockSize)
 	var curBlockID uint32
 
@@ -637,6 +694,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 				if rec.Lab != "" {
 					labPostings[rec.Lab] = append(labPostings[rec.Lab], nextID)
 				}
+				emitSemanticDoc(&rec, rec.Mega || rec.Kind == "megatheorem")
 				curBlock = append(curBlock, rec)
 				if len(curBlock) == DeclBlockSize {
 					if err := flushDeclBlock(); err != nil {
@@ -881,6 +939,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		if rec.Lab != "" {
 			labPostings[rec.Lab] = append(labPostings[rec.Lab], nextID)
 		}
+		emitSemanticDoc(&rec, true)
 		if rec.Area != "" {
 			areaPostings[rec.Area] = append(areaPostings[rec.Area], nextID)
 			areaFiles[rec.Area]++
