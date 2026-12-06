@@ -1104,12 +1104,12 @@ func (e *Engine) PaperDetail(paperID string, limit int) (*PaperDetailResult, err
 	if err != nil {
 		return nil, fmt.Errorf("read paper_decls %s: %w", paperID, err)
 	}
-	if err := e.ensureFacets(); err != nil {
-		return nil, err
-	}
 
 	selectedIDs := ids
 	if len(selectedIDs) > limit {
+		if err := e.ensureFacets(); err != nil {
+			return nil, err
+		}
 		// Pre-rank on uint32 sets (megatheorems, then carriers, then others)
 		// before hydrating so we avoid reading unnecessary blocks.
 		type rankedID struct {

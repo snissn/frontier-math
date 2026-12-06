@@ -420,8 +420,65 @@
           <div id="area-room-body" class="area-room-body"></div>
         </section>
 
+        <!-- Dedicated Full-Page Paper Room (?paper=<id>) -->
+        <section id="paper-room" class="area-room" aria-label="Formalized Paper Page" hidden>
+          <div class="tactile-card area-dossier">
+            <nav id="paper-room-breadcrumb" class="area-breadcrumb" aria-label="Paper navigation"></nav>
+            <div class="area-dossier-head">
+              <div>
+                <div id="paper-room-badges" class="card-badges" style="margin-bottom:8px;"></div>
+                <h2 id="paper-room-title" class="area-title"></h2>
+                <p id="paper-room-authors-line" class="area-description"></p>
+              </div>
+              <div class="paper-room-actions">
+                <a id="paper-room-ext-link" class="tactile-btn tactile-btn--primary tactile-btn--sm" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Paper &#8599;</a>
+                <a id="paper-room-gh-link" class="tactile-btn tactile-btn--secondary tactile-btn--sm" href="#" target="_blank" rel="noopener noreferrer" hidden>GitHub &#8599;</a>
+              </div>
+            </div>
+            <div id="paper-room-kpis" class="area-kpis tabular" style="margin-top:10px;"></div>
+            <div id="paper-room-authors-bar" class="paper-authors-bar" hidden></div>
+            <div id="paper-room-correction-banner" class="paper-correction-banner" hidden></div>
+          </div>
+
+          <section id="paper-room-graph-section" class="tactile-card area-dossier" style="margin-top:14px;" hidden>
+            <div class="drawer-section-head" style="margin-bottom:10px;">
+              <h3 class="drawer-section-title">Theorem Blueprint Graph</h3>
+              <span class="drawer-source-file">Interactive Dependency DAG</span>
+            </div>
+            <div id="paper-room-graph-container" class="bp-container"></div>
+          </section>
+
+          <section id="paper-room-modules-section" class="tactile-card area-dossier" style="margin-top:14px;" hidden>
+            <div class="drawer-section-head" style="margin-bottom:10px;">
+              <h3 class="drawer-section-title">Formalized Lean 4 Modules</h3>
+              <span id="paper-room-modules-count" class="facet-count tabular"></span>
+            </div>
+            <div id="paper-room-modules-list" class="paper-modules-list"></div>
+          </section>
+
+          <section id="paper-room-spine-section" style="margin-top:16px;">
+            <div class="drawer-section-head" style="margin-bottom:10px;">
+              <h3 class="drawer-section-title">Formalized Theorem Spine</h3>
+              <span id="paper-room-spine-count" class="facet-count tabular"></span>
+            </div>
+            <div id="paper-room-spine-status" class="search-loading-state" hidden>Loading formalized theorem spine&hellip;</div>
+            <div id="paper-room-spine-list" class="results-list"></div>
+          </section>
+        </section>
+
         <!-- Search / Declaration Feed View -->
         <div id="feed-view" class="feed-view">
+          <div id="repo-header-card" class="tactile-card area-dossier" style="margin-bottom:14px;" hidden>
+            <div class="area-dossier-head">
+              <div>
+                <div id="repo-header-badges" class="card-badges" style="margin-bottom:6px;"></div>
+                <h2 id="repo-header-title" class="area-title"></h2>
+                <p id="repo-header-desc" class="area-description"></p>
+              </div>
+              <a id="repo-header-gh-link" class="tactile-btn tactile-btn--secondary tactile-btn--sm" href="#" target="_blank" rel="noopener noreferrer">Open on GitHub &#8599;</a>
+            </div>
+            <div id="repo-header-tabs" class="directory-nav-bar" style="margin:12px 0 0;padding-bottom:0;border-bottom:0;" role="tablist" aria-label="Repository view filter"></div>
+          </div>
           <div class="results-toolbar">
             <div class="results-summary">
               <strong id="results-count" class="tabular">Waiting for index&hellip;</strong>

@@ -126,6 +126,30 @@
     authorGraphSvg: $("author-graph-svg"),
     authorCoauthorsStrip: $("author-coauthors-strip"),
     authorPapersList: $("author-papers-list"),
+    paperRoom: $("paper-room"),
+    paperRoomBreadcrumb: $("paper-room-breadcrumb"),
+    paperRoomBadges: $("paper-room-badges"),
+    paperRoomTitle: $("paper-room-title"),
+    paperRoomAuthorsLine: $("paper-room-authors-line"),
+    paperRoomExtLink: $("paper-room-ext-link"),
+    paperRoomGhLink: $("paper-room-gh-link"),
+    paperRoomKpis: $("paper-room-kpis"),
+    paperRoomAuthorsBar: $("paper-room-authors-bar"),
+    paperRoomCorrectionBanner: $("paper-room-correction-banner"),
+    paperRoomGraphSection: $("paper-room-graph-section"),
+    paperRoomGraphContainer: $("paper-room-graph-container"),
+    paperRoomModulesSection: $("paper-room-modules-section"),
+    paperRoomModulesCount: $("paper-room-modules-count"),
+    paperRoomModulesList: $("paper-room-modules-list"),
+    paperRoomSpineCount: $("paper-room-spine-count"),
+    paperRoomSpineStatus: $("paper-room-spine-status"),
+    paperRoomSpineList: $("paper-room-spine-list"),
+    repoHeaderCard: $("repo-header-card"),
+    repoHeaderBadges: $("repo-header-badges"),
+    repoHeaderTitle: $("repo-header-title"),
+    repoHeaderDesc: $("repo-header-desc"),
+    repoHeaderGhLink: $("repo-header-gh-link"),
+    repoHeaderTabs: $("repo-header-tabs"),
     paperAuthorsBar: $("paper-authors-bar"),
     paperCorrectionBanner: $("paper-correction-banner"),
     areaRoom: $("area-room"),
@@ -236,6 +260,7 @@
     carriersOnly: false,
     correctionsOnly: false,
     authorNorm: "",
+    paperId: "",
     dirTab: "areas",
     areasPage: 0,
     authorsPage: 0,
@@ -928,7 +953,9 @@
       renderFacets();
       syncDebugState();
 
-      if (state.authorNorm) {
+      if (state.paperId) {
+        await openPaperDossier(state.paperId, null, { skipUrlSync: true });
+      } else if (state.authorNorm) {
         await enterAuthorRoom(state.authorNorm, { skipUrlSync: true });
       } else if (state.query || state.lab || state.repo || state.kind || state.megaOnly || state.carriersOnly || state.correctionsOnly || state.forceFeed) {
         updateWorkspaceView();
@@ -960,14 +987,23 @@
   }
 
   function isAtlasLandingMode() {
-    return !state.query && !state.lab && !state.repo && !state.area && !state.subarea && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.forceFeed;
+    return !state.query && !state.lab && !state.repo && !state.area && !state.subarea && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.paperId && !state.forceFeed;
   }
 
   function isAreaRoomMode() {
-    return Boolean(state.area) && !state.query && !state.lab && !state.repo && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm;
+    return Boolean(state.area) && !state.query && !state.lab && !state.repo && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.paperId;
   }
 
   function updateWorkspaceView() {
+    if (state.paperId && dom.paperRoom) {
+      dom.atlasView.hidden = true;
+      dom.areaRoom.hidden = true;
+      dom.feedView.hidden = true;
+      if (dom.authorRoom) dom.authorRoom.hidden = true;
+      dom.paperRoom.hidden = false;
+      return;
+    }
+    if (dom.paperRoom) dom.paperRoom.hidden = true;
     if (state.authorNorm) {
       dom.atlasView.hidden = true;
       dom.areaRoom.hidden = true;
@@ -976,6 +1012,7 @@
       return;
     }
     if (dom.authorRoom) dom.authorRoom.hidden = true;
+    renderRepoHeaderCard();
     if (isAtlasLandingMode()) {
       dom.atlasView.hidden = false;
       dom.areaRoom.hidden = true;
@@ -1010,6 +1047,8 @@
       else url.searchParams.delete("corrections");
       if (state.authorNorm) url.searchParams.set("author", state.authorNorm);
       else url.searchParams.delete("author");
+      if (state.paperId) url.searchParams.set("paper", state.paperId);
+      else url.searchParams.delete("paper");
       if (state.area) url.searchParams.set("area", state.area);
       else url.searchParams.delete("area");
       if (state.subarea) url.searchParams.set("subarea", state.subarea);
@@ -1446,7 +1485,21 @@
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         if (selectable) setSelectedIndex(index, false);
-        openInspector(hit);
+        if (hit.kind === "manuscript" && Array.isArray(hit.refs) && hit.refs.length > 0 && hit.refs[0].paper_id) {
+          openPaperDossier(hit.refs[0].paper_id, {
+            id: hit.refs[0].paper_id,
+            title: hit.refs[0].title || hit.name,
+            authors: hit.refs[0].authors || hit.lab,
+            year: hit.refs[0].year || 0,
+            url: hit.refs[0].url || hit.url,
+            area: hit.area,
+            repo: hit.repo,
+            has_correction: hit.has_correction,
+            correction_note: hit.correction_note
+          });
+        } else {
+          openInspector(hit);
+        }
       }
     });
 
@@ -2165,7 +2218,283 @@
     });
   }
 
-  async function openPaperDossier(paperId, fallbackPaper = null) {
+  // Full-Page Paper Room (?paper=<id>) — replaces the cramped side drawer for papers!
+  async function openPaperDossier(paperId, fallbackPaper = null, { skipUrlSync = false } = {}) {
+    if (!paperId) return;
+    const seq = ++paperSeq;
+    closeInspector();
+    state.paperId = paperId;
+    state.activePaper = fallbackPaper || { id: paperId, title: paperId || "Formalized Paper" };
+    if (!skipUrlSync) syncUrlQuery();
+    updateWorkspaceView();
+    window.scrollTo({ top: 0 });
+
+    renderPaperRoomHeader(state.activePaper, null);
+    if (dom.paperRoomGraphSection) dom.paperRoomGraphSection.hidden = true;
+    if (dom.paperRoomModulesSection) dom.paperRoomModulesSection.hidden = true;
+    if (dom.paperRoomSpineList) dom.paperRoomSpineList.textContent = "";
+    if (dom.paperRoomSpineCount) dom.paperRoomSpineCount.textContent = "\u2026";
+    if (dom.paperRoomSpineStatus) {
+      dom.paperRoomSpineStatus.hidden = false;
+      dom.paperRoomSpineStatus.textContent = "Loading formalized theorem spine\u2026";
+    }
+
+    const t0 = performance.now();
+    let paper = state.activePaper;
+    let decls = [];
+    let total = 0;
+
+    try {
+      const res = await rpc({ op: "paper", id: paperId, limit: 120 });
+      if (seq !== paperSeq) return;
+      const elapsedMs = typeof res?.elapsedMs === "number" ? res.elapsedMs : (performance.now() - t0);
+      recordOpTelemetry(elapsedMs, res?.rangeTelemetry || null);
+      if (res?.paper) {
+        paper = Object.assign({}, fallbackPaper || {}, res.paper);
+      }
+      decls = Array.isArray(res?.decls) ? res.decls : [];
+      total = typeof res?.total === "number" ? res.total : decls.length;
+    } catch (_) {
+      if (seq !== paperSeq) return;
+      const q = (fallbackPaper?.doi || fallbackPaper?.title || paperId || "").slice(0, 64);
+      if (q) {
+        const sr = await rpc({ op: "search", q, limit: 50, offset: 0 }).catch(() => null);
+        if (seq !== paperSeq) return;
+        decls = Array.isArray(sr?.hits) ? sr.hits : [];
+        total = typeof sr?.total === "number" ? sr.total : decls.length;
+      }
+    }
+
+    state.activePaper = paper;
+    renderPaperRoomHeader(paper, { total, decls });
+    renderPaperRoomBody(paper, decls, total);
+  }
+
+  function renderPaperRoomHeader(paper, loaded) {
+    if (!dom.paperRoom) return;
+    dom.paperRoomBreadcrumb.textContent = "";
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "crumb-chip";
+    backBtn.textContent = state.authorNorm ? "\u2190 Back to Author" : (state.repo ? `\u2190 Back to ${state.repo}` : "\u2190 Back to Directory");
+    backBtn.addEventListener("click", () => {
+      state.paperId = "";
+      syncUrlQuery();
+      updateWorkspaceView();
+      if (isAtlasLandingMode()) renderAtlasView();
+    });
+    dom.paperRoomBreadcrumb.appendChild(backBtn);
+    if (paper?.area) {
+      dom.paperRoomBreadcrumb.appendChild(document.createTextNode(" \u00b7 "));
+      const aBtn = document.createElement("button");
+      aBtn.type = "button";
+      aBtn.className = "crumb-chip";
+      aBtn.textContent = paper.area;
+      aBtn.addEventListener("click", () => {
+        state.paperId = "";
+        state.authorNorm = "";
+        enterAreaRoom(paper.area, "", "decls");
+      });
+      dom.paperRoomBreadcrumb.appendChild(aBtn);
+    }
+
+    dom.paperRoomBadges.textContent = "";
+    dom.paperRoomBadges.appendChild(makeBadge("Formalized Paper", "badge--lab"));
+    if (paper?.area) dom.paperRoomBadges.appendChild(makeBadge(paper.area, "badge--kind-theorem"));
+    if (paper?.has_correction) dom.paperRoomBadges.appendChild(makeBadge("Lean Correction", "badge--correction"));
+    const subs = Array.isArray(paper?.subareas) ? paper.subareas : [];
+    for (const sub of subs.slice(0, 3)) {
+      dom.paperRoomBadges.appendChild(makeBadge(sub, "badge--clickable"));
+    }
+
+    dom.paperRoomTitle.textContent = paper?.title || paper?.doi || paper?.id || "Formalized Paper";
+    const authorStr = Array.isArray(paper?.authors) ? paper.authors.join(", ") : (paper?.authors || "");
+    dom.paperRoomAuthorsLine.textContent = [authorStr, paper?.year ? String(paper.year) : "", paper?.repo || ""].filter(Boolean).join(" \u00b7 ");
+
+    const extUrl = normalizeRefUrl(paper);
+    if (extUrl && dom.paperRoomExtLink) {
+      dom.paperRoomExtLink.href = extUrl;
+      dom.paperRoomExtLink.hidden = false;
+    } else if (dom.paperRoomExtLink) {
+      dom.paperRoomExtLink.hidden = true;
+    }
+    if (paper?.repo && dom.paperRoomGhLink) {
+      dom.paperRoomGhLink.href = `https://github.com/${paper.repo}`;
+      dom.paperRoomGhLink.hidden = false;
+    } else if (dom.paperRoomGhLink) {
+      dom.paperRoomGhLink.hidden = true;
+    }
+
+    const declCount = loaded ? loaded.total : (paper?.decls || 0);
+    const modCount = Array.isArray(paper?.modules) ? paper.modules.length : 0;
+    dom.paperRoomKpis.textContent = "";
+    const pills = [`${formatInt(declCount)} Lean declarations`];
+    if (modCount > 0) pills.push(`${formatInt(modCount)} modules`);
+    if (paper?.year) pills.push(String(paper.year));
+    for (const t of pills) {
+      const sp = document.createElement("span");
+      sp.className = "kpi-pill";
+      sp.textContent = t;
+      dom.paperRoomKpis.appendChild(sp);
+    }
+
+    if (dom.paperRoomAuthorsBar) {
+      dom.paperRoomAuthorsBar.textContent = "";
+      const authorNames = authorStr
+        .replace(/;/g, ",")
+        .replace(/\s+and\s+/gi, ", ")
+        .split(",")
+        .map(s => s.trim())
+        .filter(s => s.length >= 3 && !/^(google deepmind|deepmind|et al\.?)$/i.test(s));
+      if (authorNames.length > 0) {
+        dom.paperRoomAuthorsBar.hidden = false;
+        for (const aName of authorNames.slice(0, 14)) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "facet-chip";
+          btn.textContent = aName;
+          btn.addEventListener("click", () => {
+            state.paperId = "";
+            enterAuthorRoom(aName.toLowerCase().replace(/\s+/g, " "));
+          });
+          dom.paperRoomAuthorsBar.appendChild(btn);
+        }
+      } else {
+        dom.paperRoomAuthorsBar.hidden = true;
+      }
+    }
+
+    if (dom.paperRoomCorrectionBanner) {
+      if (paper?.has_correction) {
+        dom.paperRoomCorrectionBanner.hidden = false;
+        dom.paperRoomCorrectionBanner.textContent = "";
+        const strong = document.createElement("strong");
+        strong.textContent = "Lean Formalization Note / Correction: ";
+        dom.paperRoomCorrectionBanner.append(
+          strong,
+          document.createTextNode(paper.correction_note || "Formalization README documents statement discrepancies or minor corrections relative to the published paper.")
+        );
+      } else {
+        dom.paperRoomCorrectionBanner.hidden = true;
+      }
+    }
+  }
+
+  function renderPaperRoomBody(paper, decls, total) {
+    if (!dom.paperRoom) return;
+    const modules = Array.isArray(paper?.modules) && paper.modules.length > 0
+      ? paper.modules
+      : Array.from(new Set(decls.map(d => d.module).filter(Boolean)));
+    dom.paperRoomModulesList.textContent = "";
+    if (modules.length > 0) {
+      dom.paperRoomModulesSection.hidden = false;
+      dom.paperRoomModulesCount.textContent = formatInt(modules.length);
+      for (const mod of modules.slice(0, 20)) {
+        const row = document.createElement("div");
+        row.className = "paper-module-row";
+        const nm = document.createElement("span");
+        nm.className = "paper-module-name";
+        nm.textContent = mod;
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
+        copyBtn.textContent = "Copy import";
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(`import ${mod}`);
+            copyBtn.textContent = "Copied!";
+            setTimeout(() => { copyBtn.textContent = "Copy import"; }, 1200);
+          } catch (_) {}
+        });
+        row.append(nm, copyBtn);
+        dom.paperRoomModulesList.appendChild(row);
+      }
+    } else {
+      dom.paperRoomModulesSection.hidden = true;
+    }
+
+    const kindOrder = { megatheorem: 0, theorem: 1, lemma: 2, structure: 3, class: 4, inductive: 5, def: 6, abbrev: 7, manuscript: 8 };
+    const sorted = decls.slice().sort((a, b) => {
+      if (Boolean(a.mega) !== Boolean(b.mega)) return a.mega ? -1 : 1;
+      const ka = kindOrder[String(a.kind || "").toLowerCase()] ?? 9;
+      const kb = kindOrder[String(b.kind || "").toLowerCase()] ?? 9;
+      if (ka !== kb) return ka - kb;
+      return String(a.name || "").localeCompare(String(b.name || ""));
+    });
+
+    if (dom.paperRoomGraphSection && dom.paperRoomGraphContainer && window.ProofBlueprintGraph) {
+      const pGraph = window.ProofBlueprintGraph.extractPaperBlueprintGraph(sorted);
+      if (pGraph && pGraph.nodes.length >= 2) {
+        dom.paperRoomGraphSection.hidden = false;
+        window.ProofBlueprintGraph.renderBlueprintDAG(dom.paperRoomGraphContainer, pGraph, {
+          onSelectNode: decl => openInspector(decl, { fromPaper: paper })
+        });
+      } else {
+        dom.paperRoomGraphSection.hidden = true;
+      }
+    }
+
+    dom.paperRoomSpineCount.textContent = formatInt(total || sorted.length);
+    dom.paperRoomSpineList.textContent = "";
+    if (sorted.length === 0) {
+      dom.paperRoomSpineStatus.hidden = false;
+      dom.paperRoomSpineStatus.textContent = "No linked Lean declarations found for this paper in the current index.";
+      return;
+    }
+    dom.paperRoomSpineStatus.hidden = true;
+    const frag = document.createDocumentFragment();
+    sorted.forEach((decl, i) => {
+      frag.appendChild(buildResultCard(decl, i, { selectable: false }));
+    });
+    dom.paperRoomSpineList.appendChild(frag);
+  }
+
+  function renderRepoHeaderCard() {
+    if (!dom.repoHeaderCard) return;
+    if (!state.repo) {
+      dom.repoHeaderCard.hidden = true;
+      return;
+    }
+    const repoMeta = Array.isArray(state.manifest?.repos)
+      ? state.manifest.repos.find(r => r.repo === state.repo)
+      : null;
+    dom.repoHeaderCard.hidden = false;
+    dom.repoHeaderBadges.textContent = "";
+    if (repoMeta?.lab) dom.repoHeaderBadges.appendChild(makeBadge(repoMeta.lab, "badge--lab"));
+    dom.repoHeaderBadges.appendChild(makeBadge("Repository", "badge--kind-theorem"));
+    dom.repoHeaderTitle.textContent = state.repo;
+    const statParts = [];
+    if (repoMeta?.manuscripts > 0) statParts.push(`${formatInt(repoMeta.manuscripts)} formalized papers`);
+    if (repoMeta?.decls > 0) statParts.push(`${formatInt(repoMeta.decls)} Lean declarations`);
+    if (repoMeta?.files > 0) statParts.push(`${formatInt(repoMeta.files)} files`);
+    dom.repoHeaderDesc.textContent = [repoMeta?.description || "", statParts.join(" \u00b7 ")].filter(Boolean).join(" \u2014 ");
+    dom.repoHeaderGhLink.href = `https://github.com/${state.repo}`;
+
+    dom.repoHeaderTabs.textContent = "";
+    const viewTabs = [
+      { label: "Formalized Papers", kind: "manuscript", corr: false, show: (repoMeta?.manuscripts || 0) > 0 },
+      { label: "All Lean Declarations", kind: "", corr: false, show: true },
+      { label: "Theorems Only", kind: "theorem", corr: false, show: true },
+      { label: "With Lean Corrections", kind: "", corr: true, show: Number(state.manifest?.correction_count || 0) > 0 }
+    ];
+    for (const vt of viewTabs) {
+      if (!vt.show) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isActive = state.kind === vt.kind && state.correctionsOnly === vt.corr;
+      btn.className = "dir-tab" + (isActive ? " is-active" : "");
+      btn.textContent = vt.label;
+      btn.addEventListener("click", () => {
+        state.kind = vt.kind;
+        state.correctionsOnly = vt.corr;
+        syncUrlQuery();
+        runSearch({ resetOffset: true });
+      });
+      dom.repoHeaderTabs.appendChild(btn);
+    }
+  }
+
+  async function openPaperDossierLegacyUnused(paperId, fallbackPaper = null) {
     const seq = ++paperSeq;
     state.drawerMode = "paper";
     state.drawerOpen = true;
@@ -3405,6 +3734,7 @@
     state.carriersOnly = false;
     state.correctionsOnly = false;
     state.authorNorm = "";
+    state.paperId = "";
     state.forceFeed = false;
     state.sort = "relevance";
     dom.searchInput.value = "";
@@ -3566,6 +3896,7 @@
     state.carriersOnly = false;
     state.correctionsOnly = false;
     state.authorNorm = "";
+    state.paperId = "";
     state.forceFeed = false;
     state.sort = "relevance";
     syncUrlQuery();
@@ -3911,8 +4242,10 @@
       card.append(head, desc, kpis);
       const openRepo = () => {
         state.authorNorm = "";
+        state.paperId = "";
         state.lab = "";
         state.repo = r.repo;
+        state.kind = (r.manuscripts || 0) > 0 ? "manuscript" : "";
         state.area = "";
         state.subarea = "";
         state.forceFeed = true;
@@ -4305,8 +4638,10 @@
       filterBtn.addEventListener("click", () => {
         closeSourcesModal();
         state.authorNorm = "";
+        state.paperId = "";
         state.lab = "";
         state.repo = r.repo;
+        state.kind = (r.manuscripts || 0) > 0 ? "manuscript" : "";
         state.area = "";
         state.subarea = "";
         state.forceFeed = true;
@@ -4432,6 +4767,8 @@
     });
   }
 
+  const initialPaper = initParams.get("paper") || "";
+  if (initialPaper) state.paperId = initialPaper;
   const initialRepo = initParams.get("repo") || "";
   const initialAuthor = initParams.get("author") || "";
   const initialCorrections = initParams.get("corrections") === "1";
