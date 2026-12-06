@@ -50,6 +50,14 @@
     errorMessage: $("error-message"),
     errorRetryBtn: $("error-retry-btn"),
     errorClearBtn: $("error-clear-btn"),
+    workspace: $("workspace"),
+    workspaceNav: $("workspace-nav"),
+    wsNavAreas: $("ws-nav-areas"),
+    wsNavAuthors: $("ws-nav-authors"),
+    wsNavRepos: $("ws-nav-repos"),
+    wsNavCorrections: $("ws-nav-corrections"),
+    wsNavSearch: $("ws-nav-search"),
+    agentHeroBand: $("agent-hero-band"),
     facetRail: $("facet-rail"),
     resetFiltersBtn: $("reset-filters-btn"),
     sortSelect: $("sort-select"),
@@ -59,11 +67,6 @@
     countMega: $("count-mega"),
     countCarriers: $("count-carriers"),
     openSourcesDrawerBtn: $("open-sources-drawer-btn"),
-    sourcesBackdrop: $("sources-backdrop"),
-    sourcesModal: $("sources-modal"),
-    sourcesClose: $("sources-close"),
-    sourcesModalFilter: $("sources-modal-filter"),
-    sourcesModalList: $("sources-modal-list"),
     searchScope: $("search-scope"),
     authorFacetGroup: $("author-facet-group"),
     authorFacets: $("author-facets"),
@@ -1005,31 +1008,84 @@
     return Boolean(state.area) && !state.query && !state.lab && !state.repo && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.paperId && !state.declId && !state.activeDecl;
   }
 
+  function syncWorkspaceNavActive() {
+    let activeKey = "";
+    if (state.declId > 0 || state.activeDecl || state.paperId) {
+      activeKey = "";
+    } else if (state.authorNorm) {
+      activeKey = "authors";
+    } else if (state.area && isAreaRoomMode()) {
+      activeKey = "areas";
+    } else if (isAtlasLandingMode()) {
+      if (state.dirTab === "repos") activeKey = "repos";
+      else if (state.dirTab === "authors") activeKey = "authors";
+      else activeKey = "areas";
+    } else if (state.correctionsOnly) {
+      activeKey = "corrections";
+    } else {
+      activeKey = "search";
+    }
+    const navButtons = [
+      [dom.wsNavAreas, "areas"],
+      [dom.wsNavAuthors, "authors"],
+      [dom.wsNavRepos, "repos"],
+      [dom.wsNavCorrections, "corrections"],
+      [dom.wsNavSearch, "search"]
+    ];
+    for (const [btn, key] of navButtons) {
+      if (!btn) continue;
+      const isActive = activeKey === key;
+      btn.classList.toggle("is-active", isActive);
+      if (isActive) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    }
+  }
+
+  function applyFullPageLayout(isFullPage) {
+    if (dom.workspace) {
+      dom.workspace.classList.toggle("workspace--fullpage", Boolean(isFullPage));
+    }
+    if (dom.facetRail) {
+      dom.facetRail.hidden = Boolean(isFullPage);
+      if (isFullPage) dom.facetRail.classList.remove("is-open");
+    }
+    if (dom.agentHeroBand) {
+      dom.agentHeroBand.hidden = Boolean(isFullPage);
+    }
+    document.body.classList.toggle("is-fullpage-room", Boolean(isFullPage));
+  }
+
   function updateWorkspaceView() {
     if ((state.declId > 0 || state.activeDecl) && dom.declRoom) {
+      applyFullPageLayout(true);
       dom.atlasView.hidden = true;
       dom.areaRoom.hidden = true;
       dom.feedView.hidden = true;
       if (dom.authorRoom) dom.authorRoom.hidden = true;
       if (dom.paperRoom) dom.paperRoom.hidden = true;
       dom.declRoom.hidden = false;
+      syncWorkspaceNavActive();
       return;
     }
     if (dom.declRoom) dom.declRoom.hidden = true;
     if (state.paperId && dom.paperRoom) {
+      applyFullPageLayout(true);
       dom.atlasView.hidden = true;
       dom.areaRoom.hidden = true;
       dom.feedView.hidden = true;
       if (dom.authorRoom) dom.authorRoom.hidden = true;
       dom.paperRoom.hidden = false;
+      syncWorkspaceNavActive();
       return;
     }
     if (dom.paperRoom) dom.paperRoom.hidden = true;
+    applyFullPageLayout(false);
     if (state.authorNorm) {
       dom.atlasView.hidden = true;
       dom.areaRoom.hidden = true;
       dom.feedView.hidden = true;
       if (dom.authorRoom) dom.authorRoom.hidden = false;
+      syncWorkspaceNavActive();
       return;
     }
     if (dom.authorRoom) dom.authorRoom.hidden = true;
@@ -1049,6 +1105,7 @@
       dom.areaRoom.hidden = true;
       dom.feedView.hidden = false;
     }
+    syncWorkspaceNavActive();
   }
 
   function updateClearButton() {
@@ -3940,11 +3997,6 @@
         closeOpfsInspector();
         return;
       }
-      if (dom.sourcesModal && !dom.sourcesModal.hidden) {
-        e.preventDefault();
-        closeSourcesModal();
-        return;
-      }
       const fsGraph = document.querySelector(".bp-container--fullscreen");
       if (fsGraph && typeof fsGraph._bpCloseFullscreen === "function") {
         e.preventDefault();
@@ -4122,6 +4174,66 @@
       renderReposDirectory();
     } else if (state.dirTab === "authors") {
       loadAuthorsDirectory({ reset: true });
+    }
+    syncWorkspaceNavActive();
+  }
+
+  function navigateToWorkspaceSection(section, { scrollToWorkspace = false } = {}) {
+    if (dom.paperRoomGraphContainer && typeof dom.paperRoomGraphContainer._bpCloseFullscreen === "function") {
+      dom.paperRoomGraphContainer._bpCloseFullscreen();
+    }
+    if (dom.declRoomGraphContainer && typeof dom.declRoomGraphContainer._bpCloseFullscreen === "function") {
+      dom.declRoomGraphContainer._bpCloseFullscreen();
+    }
+    state.declId = 0;
+    state.activeDecl = null;
+    state.returnToPaper = null;
+    state.randomMode = false;
+    state.lastRandomMeta = null;
+    state.paperId = "";
+    state.activePaper = null;
+    state.authorNorm = "";
+    state.area = "";
+    state.subarea = "";
+    state.lab = "";
+    state.repo = "";
+    state.kind = "";
+    state.megaOnly = false;
+    state.carriersOnly = false;
+
+    if (section === "corrections") {
+      state.query = "";
+      if (dom.searchInput) dom.searchInput.value = "";
+      updateClearButton();
+      state.correctionsOnly = true;
+      state.forceFeed = true;
+      state.dirTab = "areas";
+      syncUrlQuery();
+      updateWorkspaceView();
+      runSearch({ resetOffset: true });
+    } else if (section === "search") {
+      state.correctionsOnly = false;
+      state.forceFeed = true;
+      syncUrlQuery();
+      updateWorkspaceView();
+      runSearch({ resetOffset: true });
+      if (dom.searchInput && !dom.searchInput.disabled) {
+        dom.searchInput.focus();
+      }
+    } else {
+      state.query = "";
+      if (dom.searchInput) dom.searchInput.value = "";
+      updateClearButton();
+      state.correctionsOnly = false;
+      state.forceFeed = false;
+      syncUrlQuery();
+      updateWorkspaceView();
+      renderAtlasView();
+      switchDirectoryTab(section || "areas");
+    }
+
+    if (scrollToWorkspace && dom.workspaceNav) {
+      dom.workspaceNav.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }
 
@@ -4568,87 +4680,14 @@
     });
   }
 
-  function renderSourcesModalList(filterText) {
-    if (!dom.sourcesModalList) return;
-    const repos = Array.isArray(state.manifest?.repos) ? state.manifest.repos : [];
-    const q = (filterText || "").toLowerCase().trim();
-    const filtered = repos.filter(r =>
-      !q ||
-      (r.repo || "").toLowerCase().includes(q) ||
-      (r.lab || "").toLowerCase().includes(q) ||
-      (r.description || "").toLowerCase().includes(q)
-    );
-    dom.sourcesModalList.textContent = "";
-    const frag = document.createDocumentFragment();
-    for (const r of filtered) {
-      const row = document.createElement("div");
-      row.className = "source-repo-row";
-      const info = document.createElement("div");
-      info.className = "source-repo-info";
-      const nm = document.createElement("div");
-      nm.className = "source-repo-name";
-      nm.textContent = r.repo;
-      const desc = document.createElement("p");
-      desc.className = "source-repo-desc";
-      const stats = [`${formatInt(r.decls || 0)} decls`, `${formatInt(r.files || 0)} files`];
-      if (r.manuscripts > 0) stats.push(`${formatInt(r.manuscripts)} papers`);
-      desc.textContent = `${r.lab} \u00b7 ${stats.join(" \u00b7 ")}${r.description ? " \u2014 " + r.description : ""}`;
-      info.append(nm, desc);
-
-      const acts = document.createElement("div");
-      acts.className = "source-repo-actions";
-      const filterBtn = document.createElement("button");
-      filterBtn.type = "button";
-      filterBtn.className = "tactile-btn tactile-btn--primary tactile-btn--xs";
-      filterBtn.textContent = "Filter index";
-      filterBtn.addEventListener("click", () => {
-        closeSourcesModal();
-        state.authorNorm = "";
-        state.paperId = "";
-        state.lab = "";
-        state.repo = r.repo;
-        state.kind = (r.manuscripts || 0) > 0 ? "manuscript" : "";
-        state.area = "";
-        state.subarea = "";
-        state.forceFeed = true;
-        syncUrlQuery();
-        updateWorkspaceView();
-        runSearch({ resetOffset: true });
-      });
-      const ghA = document.createElement("a");
-      ghA.className = "tactile-btn tactile-btn--secondary tactile-btn--xs";
-      ghA.href = `https://github.com/${r.repo}`;
-      ghA.target = "_blank";
-      ghA.rel = "noopener noreferrer";
-      ghA.textContent = "GitHub \u2197";
-      acts.append(filterBtn, ghA);
-
-      row.append(info, acts);
-      frag.appendChild(row);
-    }
-    dom.sourcesModalList.appendChild(frag);
+  if (dom.openSourcesDrawerBtn) {
+    dom.openSourcesDrawerBtn.addEventListener("click", () => {
+      navigateToWorkspaceSection("repos", { scrollToWorkspace: true });
+    });
   }
-
-  function openSourcesModal() {
-    if (!dom.sourcesModal || !dom.sourcesBackdrop) return;
-    dom.sourcesBackdrop.hidden = false;
-    dom.sourcesModal.hidden = false;
-    if (dom.sourcesModalFilter) dom.sourcesModalFilter.value = "";
-    renderSourcesModalList("");
-    dom.sourcesClose?.focus();
-  }
-
-  function closeSourcesModal() {
-    if (!dom.sourcesModal || !dom.sourcesBackdrop) return;
-    dom.sourcesBackdrop.hidden = true;
-    dom.sourcesModal.hidden = true;
-  }
-
-  if (dom.openSourcesDrawerBtn) dom.openSourcesDrawerBtn.addEventListener("click", openSourcesModal);
-  if (dom.sourcesClose) dom.sourcesClose.addEventListener("click", closeSourcesModal);
-  if (dom.sourcesBackdrop) dom.sourcesBackdrop.addEventListener("click", closeSourcesModal);
-  if (dom.sourcesModalFilter) {
-    dom.sourcesModalFilter.addEventListener("input", () => renderSourcesModalList(dom.sourcesModalFilter.value));
+  for (const btn of [dom.wsNavAreas, dom.wsNavAuthors, dom.wsNavRepos, dom.wsNavCorrections, dom.wsNavSearch]) {
+    if (!btn) continue;
+    btn.addEventListener("click", () => navigateToWorkspaceSection(btn.dataset.wsNav));
   }
 
   if (dom.atlasAreasMoreBtn) {

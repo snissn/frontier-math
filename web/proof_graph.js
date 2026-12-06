@@ -85,7 +85,95 @@
     return out;
   }
 
-  // Normalize a build-time PaperProofGraph ({ nodes, edges, totalDecls }) from TreeDB.
+  // Infer culminating Main Theorem node(s) when viewing older packs without explicit `mainIds`.
+  // Prefers sink theorems / megatheorems / Main.lean declarations with the deepest upstream cone.
+  function inferMainIds(nodes, edges) {
+    if (!Array.isArray(nodes) || nodes.length === 0 || !Array.isArray(edges) || edges.length === 0) {
+      return [];
+    }
+    const inAdj = new Map();
+    const outAdj = new Map();
+    for (const n of nodes) {
+      inAdj.set(n.key, []);
+      outAdj.set(n.key, []);
+    }
+    for (const e of edges) {
+      if (!inAdj.has(e.from) || !inAdj.has(e.to) || e.from === e.to) continue;
+      outAdj.get(e.from).push(e.to);
+      inAdj.get(e.to).push(e.from);
+    }
+
+    const upstreamCount = (startKey) => {
+      const seen = new Set();
+      const stack = [startKey];
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        for (const p of (inAdj.get(cur) || [])) {
+          if (!seen.has(p)) {
+            seen.add(p);
+            stack.push(p);
+          }
+        }
+      }
+      return seen.size;
+    };
+
+    const memoDepth = new Map();
+    const upstreamDepth = (k, visiting = new Set()) => {
+      if (memoDepth.has(k)) return memoDepth.get(k);
+      if (visiting.has(k)) return 0;
+      visiting.add(k);
+      let best = 0;
+      for (const p of (inAdj.get(k) || [])) {
+        best = Math.max(best, 1 + upstreamDepth(p, visiting));
+      }
+      visiting.delete(k);
+      memoDepth.set(k, best);
+      return best;
+    };
+
+    const scored = nodes.map(n => {
+      const d = n.decl || {};
+      const k = String(d.kind || "").toLowerCase();
+      const isMega = Boolean(d.mega) || k === "megatheorem";
+      const isThm = k === "theorem";
+      const isLemma = k === "lemma";
+      const isSink = (outAdj.get(n.key) || []).length === 0;
+      const pathStr = String(d.file || d.module || "");
+      const isMainFile = /(^|[./\\])Main(\.lean)?$/i.test(pathStr);
+      const lbl = shortLabel(d);
+      const isMainName = /main_?theorem|mainresult|main_result/i.test(lbl);
+      const reach = upstreamCount(n.key);
+      const depth = upstreamDepth(n.key);
+
+      let score = reach * 18 + depth * 28;
+      if (isMega) score += 500;
+      else if (isThm) score += 220;
+      else if (isLemma) score += 70;
+      if (isMainFile) score += 160;
+      if (isMainName) score += 60;
+      if (isSink) score += 140;
+
+      return { key: n.key, score, isMega, isSink, isThm, reach };
+    });
+
+    const sinks = scored.filter(s => s.isSink);
+    const pool = sinks.length > 0 ? sinks : scored;
+    pool.sort((a, b) => b.score - a.score || b.reach - a.reach);
+    if (pool.length === 0) return [];
+
+    const top = pool[0];
+    const picked = [top.key];
+    for (let i = 1; i < pool.length && picked.length < 3; i++) {
+      const c = pool[i];
+      if ((c.isMega && c.isSink) || (c.isSink && c.isThm && c.score >= top.score * 0.92 && c.reach > 0)) {
+        picked.push(c.key);
+      }
+    }
+    return picked;
+  }
+
+  // Normalize a build-time PaperProofGraph ({ nodes, edges, mainIds, totalDecls }) from TreeDB.
   // Returns null if there are zero valid edges.
   function fromPrecomputedPaperGraph(paperGraph, paperDecls) {
     if (!paperGraph || !Array.isArray(paperGraph.nodes) || !Array.isArray(paperGraph.edges)) {
@@ -131,9 +219,17 @@
     for (const k of connected) {
       nodes.push(nodesByKey.get(k));
     }
+
+    const rawMainIds = Array.isArray(paperGraph.mainIds)
+      ? paperGraph.mainIds
+      : (Array.isArray(paperGraph.main_ids) ? paperGraph.main_ids : []);
+    const explicitMainIds = rawMainIds.map(id => String(id)).filter(k => connected.has(k));
+    const mainIds = explicitMainIds.length > 0 ? explicitMainIds : inferMainIds(nodes, edges);
+
     return {
       nodes,
       edges,
+      mainIds,
       focusKey: null,
       totalInFile: paperGraph.totalDecls || nodes.length,
       directDeps: 0,
@@ -314,6 +410,7 @@
     return {
       nodes,
       edges,
+      mainIds: inferMainIds(nodes, edges),
       focusKey: null,
       totalInFile: decls.length,
       directDeps: 0,
@@ -350,6 +447,15 @@
     }
     if (validEdges.length === 0) return false;
 
+    const rawMainIds = Array.isArray(graph.mainIds)
+      ? graph.mainIds
+      : (Array.isArray(graph.main_ids) ? graph.main_ids : []);
+    let mainIds = rawMainIds.map(id => String(id)).filter(k => inDeg.has(k));
+    if (mainIds.length === 0 && !focusKey) {
+      mainIds = inferMainIds(nodes, validEdges);
+    }
+    const mainIdSet = new Set(mainIds);
+
     // 1. Kahn's topological layering (longest path from roots)
     const layerOf = new Map();
     const degWork = new Map(inDeg);
@@ -373,6 +479,39 @@
     }
     for (const n of nodes) {
       if (!layerOf.has(n.key)) layerOf.set(n.key, 1);
+    }
+
+    // Place culminating sink Main Theorem(s) on the bottom target layer
+    if (mainIdSet.size > 0) {
+      let maxL = 0;
+      for (const l of layerOf.values()) {
+        if (l > maxL) maxL = l;
+      }
+      const sinkMainKeys = Array.from(mainIdSet).filter(k => (outAdj.get(k) || []).length === 0);
+      if (sinkMainKeys.length > 0) {
+        const nonMainAtMax = nodes.some(n => !mainIdSet.has(n.key) && layerOf.get(n.key) === maxL);
+        const targetLayer = nonMainAtMax ? maxL + 1 : maxL;
+        for (const k of sinkMainKeys) {
+          layerOf.set(k, targetLayer);
+        }
+      }
+    }
+
+    // Pull intermediate nodes closer to their immediate dependents to eliminate long-span edge crossings
+    const revTopo = q.slice().reverse();
+    for (const u of revTopo) {
+      if (mainIdSet.has(u)) continue;
+      const children = outAdj.get(u) || [];
+      if (children.length === 0) continue;
+      let minChildLayer = Infinity;
+      for (const v of children) {
+        const lv = layerOf.get(v);
+        if (lv != null && lv < minChildLayer) minChildLayer = lv;
+      }
+      const curL = layerOf.get(u) || 0;
+      if (Number.isFinite(minChildLayer) && minChildLayer - 1 > curL) {
+        layerOf.set(u, minChildLayer - 1);
+      }
     }
 
     // Group into layers
@@ -439,9 +578,13 @@
       const rawLbl = shortLabel(n.decl);
       const lines = wrapSymbolLabel(rawLbl);
       const maxLen = Math.max(...lines.map(l => l.length));
-      const w = Math.max(124, Math.ceil(maxLen * CHAR_W) + PAD_X * 2);
-      const h = lines.length === 1 ? 38 : (PAD_Y * 2 + lines.length * LINE_H);
-      metrics.set(n.key, { w, h, lines, rawLbl });
+      const isMain = mainIdSet.has(n.key);
+      const minW = isMain ? 168 : 124;
+      const w = Math.max(minW, Math.ceil(maxLen * CHAR_W) + PAD_X * 2);
+      const h = isMain
+        ? Math.max(58, 28 + lines.length * LINE_H + 12)
+        : (lines.length === 1 ? 38 : (PAD_Y * 2 + lines.length * LINE_H));
+      metrics.set(n.key, { w, h, lines, rawLbl, isMain });
     }
 
     // Wrap ultra-wide layers into balanced sub-rows
@@ -494,15 +637,64 @@
     containerEl.textContent = "";
     containerEl.classList.remove("bp-container--fullscreen");
 
-    // Toolbar
+    // Toolbar with Main Theorem callout + controls
     const bar = document.createElement("div");
     bar.className = "bp-toolbar";
-    const summary = document.createElement("span");
-    summary.className = "bp-summary tabular";
-    const edgeWord = validEdges.length === 1 ? "dependency" : "dependencies";
-    summary.textContent = focusKey
-      ? `${nodes.length} nodes \u00b7 ${validEdges.length} ${edgeWord} (${graph.directDeps} prereqs \u00b7 ${graph.directUsers} dependents)`
-      : `${nodes.length} declarations \u00b7 ${validEdges.length} ${edgeWord}`;
+
+    const barLeft = document.createElement("div");
+    barLeft.className = "bp-toolbar-left";
+
+    const mainNodes = nodes.filter(n => mainIdSet.has(n.key));
+    if (mainNodes.length > 0) {
+      const callout = document.createElement("div");
+      callout.className = "bp-main-callout";
+
+      const badge = document.createElement("span");
+      badge.className = "bp-main-callout-badge";
+      badge.textContent = "MAIN THEOREM";
+
+      const primaryName = shortLabel(mainNodes[0].decl);
+      const extraSuffix = mainNodes.length > 1 ? ` (+${mainNodes.length - 1} more)` : "";
+
+      const prereqSet = new Set();
+      for (const mn of mainNodes) {
+        const stack = [mn.key];
+        while (stack.length > 0) {
+          const cur = stack.pop();
+          for (const p of (inAdj.get(cur) || [])) {
+            if (!prereqSet.has(p) && !mainIdSet.has(p)) {
+              prereqSet.add(p);
+              stack.push(p);
+            }
+          }
+        }
+      }
+      const prereqCount = prereqSet.size > 0 ? prereqSet.size : Math.max(0, nodes.length - mainNodes.length);
+      const layerCount = layerKeys.length;
+
+      const textWrap = document.createElement("span");
+      textWrap.className = "bp-main-callout-text tabular";
+      const provingLabel = document.createElement("span");
+      provingLabel.textContent = "Proving: ";
+      const codeName = document.createElement("code");
+      codeName.className = "bp-main-callout-name";
+      codeName.textContent = primaryName + extraSuffix;
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "bp-main-callout-meta";
+      metaSpan.textContent = ` \u00b7 ${prereqCount} prerequisite${prereqCount === 1 ? "" : "s"} \u2192 ${layerCount} layer${layerCount === 1 ? "" : "s"}`;
+
+      textWrap.append(provingLabel, codeName, metaSpan);
+      callout.append(badge, textWrap);
+      barLeft.appendChild(callout);
+    } else {
+      const summary = document.createElement("span");
+      summary.className = "bp-summary tabular";
+      const edgeWord = validEdges.length === 1 ? "dependency" : "dependencies";
+      summary.textContent = focusKey
+        ? `${nodes.length} nodes \u00b7 ${validEdges.length} ${edgeWord} (${graph.directDeps} prereqs \u00b7 ${graph.directUsers} dependents)`
+        : `${nodes.length} declarations \u00b7 ${validEdges.length} ${edgeWord}`;
+      barLeft.appendChild(summary);
+    }
 
     const controls = document.createElement("div");
     controls.className = "bp-controls";
@@ -534,7 +726,7 @@
     expandBtn.title = "Toggle fullscreen graph view";
 
     controls.append(zoomOutBtn, zoomResetBtn, zoomInBtn, expandBtn);
-    bar.append(summary, controls);
+    bar.append(barLeft, controls);
 
     const hoverBox = document.createElement("div");
     hoverBox.className = "bp-hover-readout";
@@ -638,20 +830,35 @@
       if (!p || !m) continue;
       const cat = kindCategory(n.decl.kind);
       const isFocus = n.key === focusKey;
+      const isMain = mainIdSet.has(n.key);
 
       const g = document.createElementNS(SVG_NS, "g");
       g.classList.add("bp-node", `bp-node--${cat}`);
       if (isFocus) g.classList.add("bp-node--focus");
+      if (isMain) g.classList.add("bp-node--main");
       g.style.cursor = "pointer";
       g.setAttribute("tabindex", "0");
       g.setAttribute("role", "button");
-      g.setAttribute("aria-label", `${n.decl.kind || "declaration"} ${n.decl.name || m.rawLbl}`);
+      g.setAttribute("aria-label", `${isMain ? "Main theorem " : ""}${n.decl.kind || "declaration"} ${n.decl.name || m.rawLbl}`);
 
       const titleEl = document.createElementNS(SVG_NS, "title");
-      titleEl.textContent = `${String(n.decl.kind || "decl").toUpperCase()} ${n.decl.name || m.rawLbl}${n.decl.line ? ` (L${n.decl.line})` : ""}`;
+      titleEl.textContent = `${isMain ? "MAIN THEOREM · " : ""}${String(n.decl.kind || "decl").toUpperCase()} ${n.decl.name || m.rawLbl}${n.decl.line ? ` (L${n.decl.line})` : ""}`;
       g.appendChild(titleEl);
 
-      const rx = cat === "def" ? 6 : 12;
+      const rx = isMain ? 12 : (cat === "def" ? 6 : 12);
+
+      if (isMain) {
+        const halo = document.createElementNS(SVG_NS, "rect");
+        halo.setAttribute("x", String(p.x - 4.5));
+        halo.setAttribute("y", String(p.y - 4.5));
+        halo.setAttribute("width", String(p.w + 9));
+        halo.setAttribute("height", String(p.h + 9));
+        halo.setAttribute("rx", String(rx + 3));
+        halo.setAttribute("fill", "none");
+        halo.classList.add("bp-node-halo");
+        g.appendChild(halo);
+      }
+
       const rect = document.createElementNS(SVG_NS, "rect");
       rect.setAttribute("x", String(p.x));
       rect.setAttribute("y", String(p.y));
@@ -661,7 +868,27 @@
       rect.classList.add("bp-node-box");
       g.appendChild(rect);
 
-      if (cat === "theorem" && !isFocus) {
+      if (isMain) {
+        const pillW = 98;
+        const pillH = 16;
+        const pillRect = document.createElementNS(SVG_NS, "rect");
+        pillRect.setAttribute("x", String(p.cx - pillW / 2));
+        pillRect.setAttribute("y", String(p.y + 7));
+        pillRect.setAttribute("width", String(pillW));
+        pillRect.setAttribute("height", String(pillH));
+        pillRect.setAttribute("rx", "8");
+        pillRect.classList.add("bp-main-pill-bg");
+        g.appendChild(pillRect);
+
+        const pillText = document.createElementNS(SVG_NS, "text");
+        pillText.setAttribute("x", String(p.cx));
+        pillText.setAttribute("y", String(p.y + 18));
+        pillText.setAttribute("text-anchor", "middle");
+        pillText.setAttribute("font-size", "9.2");
+        pillText.classList.add("bp-main-pill-text");
+        pillText.textContent = "MAIN THEOREM";
+        g.appendChild(pillText);
+      } else if (cat === "theorem" && !isFocus) {
         const inner = document.createElementNS(SVG_NS, "rect");
         inner.setAttribute("x", String(p.x + 3.5));
         inner.setAttribute("y", String(p.y + 3.5));
@@ -679,7 +906,8 @@
       text.setAttribute("font-size", "12.5");
       text.classList.add("bp-node-label");
 
-      const firstBaseline = p.cy - ((m.lines.length - 1) * LINE_H) / 2 + 4.5;
+      const labelCenterY = isMain ? (p.y + 26 + (p.h - 26) / 2) : p.cy;
+      const firstBaseline = labelCenterY - ((m.lines.length - 1) * LINE_H) / 2 + 4.5;
       m.lines.forEach((lineText, idx) => {
         const tspan = document.createElementNS(SVG_NS, "tspan");
         tspan.setAttribute("x", String(p.cx));
@@ -823,11 +1051,14 @@
     const legend = document.createElement("div");
     legend.className = "bp-legend";
     const items = [
-      ["bp-leg-swatch--def", "Def / Struct"],
-      ["bp-leg-swatch--lemma", "Lemma"],
+      ["bp-leg-swatch--main", "Main Theorem"],
       ["bp-leg-swatch--thm", "Theorem"],
-      ["bp-leg-swatch--focus", "Active"]
+      ["bp-leg-swatch--lemma", "Lemma"],
+      ["bp-leg-swatch--def", "Def / Struct"]
     ];
+    if (focusKey) {
+      items.push(["bp-leg-swatch--focus", "Active"]);
+    }
     for (const [cls, textLabel] of items) {
       const item = document.createElement("span");
       item.className = "bp-leg-item";

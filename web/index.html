@@ -231,7 +231,17 @@
       </div>
     </section>
 
-    <section class="rail workspace" aria-label="Search filters and results">
+    <nav id="workspace-nav" class="rail workspace-nav" aria-label="Workspace navigation">
+      <div class="workspace-nav-inner" role="navigation">
+        <button id="ws-nav-areas" class="ws-nav-btn is-active" type="button" data-ws-nav="areas" aria-current="page">Areas</button>
+        <button id="ws-nav-authors" class="ws-nav-btn" type="button" data-ws-nav="authors">Authors</button>
+        <button id="ws-nav-repos" class="ws-nav-btn" type="button" data-ws-nav="repos">Sources &amp; Repos</button>
+        <button id="ws-nav-corrections" class="ws-nav-btn" type="button" data-ws-nav="corrections">Lean Corrections</button>
+        <button id="ws-nav-search" class="ws-nav-btn" type="button" data-ws-nav="search">Search Declarations</button>
+      </div>
+    </nav>
+
+    <section id="workspace" class="rail workspace" aria-label="Search filters and results">
       <aside id="facet-rail" class="facet-rail" aria-label="Search filters">
         <div class="tactile-card facet-card">
           <div class="facet-card-head">
@@ -585,23 +595,6 @@
       <span class="footer-shortcuts">Keys: <kbd>/</kbd> search &middot; <kbd>&uarr;</kbd><kbd>&darr;</kbd> select &middot; <kbd>Enter</kbd> inspect &middot; <kbd>Esc</kbd> close</span>
     </div>
   </footer>
-
-  <!-- Indexed Sources & Repositories Modal -->
-  <div id="sources-backdrop" class="opfs-backdrop" hidden></div>
-  <section id="sources-modal" class="opfs-modal tactile-card" role="dialog" aria-modal="true" aria-labelledby="sources-modal-title" hidden>
-    <div class="opfs-modal-header">
-      <div class="opfs-modal-header-meta">
-        <p class="eyebrow opfs-eyebrow">INDEXED SOURCES &middot; BUILT IN GITHUB ACTIONS BY TREEDB</p>
-        <h2 id="sources-modal-title" class="opfs-modal-title">Indexed Frontier Math Repositories</h2>
-      </div>
-      <button id="sources-close" class="tactile-btn tactile-btn--secondary tactile-btn--sm" type="button" aria-label="Close Indexed Sources">Esc &times;</button>
-    </div>
-    <div class="opfs-modal-body">
-      <p class="sources-modal-intro">Every repository below is cloned and indexed automatically in GitHub Actions into a static TreeDB B+Tree + value-log pack on GitHub Pages, then lazily streamed in 128&nbsp;KiB HTTP Range blocks into your browser&rsquo;s OPFS cache. Click any repo to filter the index or open it on GitHub.</p>
-      <input id="sources-modal-filter" class="dir-filter-input" type="search" placeholder="Filter by lab, repository, or description&hellip;" aria-label="Filter indexed repositories" style="width:100%;margin-bottom:12px;">
-      <div id="sources-modal-list" class="sources-modal-list"></div>
-    </div>
-  </section>
 
   <!-- OPFS Storage & Live Piece-Map Inspector Modal -->
   <div id="opfs-backdrop" class="opfs-backdrop" hidden></div>

@@ -2084,7 +2084,7 @@ a {
 
 .area-dossier {
   background: var(--bg-secondary);
-  padding: 1rem 1.15rem 0;
+  padding: 1rem 1.15rem 1.15rem;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
@@ -3866,7 +3866,7 @@ html, body {
 
 /* Compact Author Room Header */
 #author-room .area-dossier {
-  padding: 14px 16px !important;
+  padding: 16px 18px 18px !important;
 }
 
 #author-room .area-breadcrumb {
@@ -3915,4 +3915,197 @@ html, body {
 #author-room .subtopics-strip {
   margin: 0 !important;
   gap: 5px !important;
+}
+
+/* ==========================================================================
+   Issues #6 & #9: Full-Page Paper & Proof Rooms, Top Workspace Nav,
+   and Goal-Directed Main-Theorem Blueprint DAG Styling
+   ========================================================================== */
+
+/* True Full-Page Paper & Decl Rooms: hide Filters sidebar, 100% width */
+.workspace.workspace--fullpage {
+  grid-template-columns: minmax(0, 1fr) !important;
+}
+
+.workspace.workspace--fullpage #facet-rail,
+.workspace.workspace--fullpage .facet-rail {
+  display: none !important;
+}
+
+/* Compact header band on Paper & Proof rooms so title + Blueprint DAG sit above the fold */
+body.is-fullpage-room #agent-hero-band {
+  display: none !important;
+}
+
+body.is-fullpage-room .search-band {
+  padding: 0.75rem 0 0.7rem;
+}
+
+body.is-fullpage-room .scholar-head {
+  margin-bottom: 0.5rem;
+}
+
+body.is-fullpage-room .hero-title {
+  font-size: 1.25rem;
+}
+
+body.is-fullpage-room .hero-sub {
+  display: none;
+}
+
+body.is-fullpage-room .example-row {
+  display: none;
+}
+
+/* Top Workspace Navigation Bar */
+.workspace-nav {
+  padding-top: 0.85rem;
+  padding-bottom: 0;
+}
+
+.workspace-nav-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 2px solid var(--border-ink);
+  border-radius: 10px;
+  box-shadow: 2px 2px 0 0 var(--shadow-ink);
+}
+
+.ws-nav-btn {
+  appearance: none;
+  border: 1px solid var(--border-ink);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.25;
+  padding: 5px 11px;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.ws-nav-btn:hover {
+  background: var(--surface);
+  border-color: var(--accent);
+  color: var(--accent-soft-text);
+}
+
+.ws-nav-btn.is-active {
+  background: var(--accent);
+  border-color: var(--border-ink);
+  color: #ffffff;
+}
+
+@media (max-width: 720px) {
+  .workspace-nav {
+    padding-top: 0.65rem;
+  }
+  .workspace-nav-inner {
+    padding: 7px 8px;
+    gap: 6px;
+  }
+  .ws-nav-btn {
+    font-size: 0.77rem;
+    padding: 4px 9px;
+  }
+}
+
+/* Goal-Directed Main Theorem Blueprint DAG Callout & Node Styling */
+.bp-toolbar-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.bp-main-callout {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.bp-main-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #2d9e2c;
+  color: #ffffff;
+  border: 1.5px solid var(--border-ink);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.bp-main-callout-text {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.bp-main-callout-name {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--accent-soft-bg);
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--accent);
+}
+
+.bp-main-callout-meta {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.bp-node-halo {
+  stroke: #2d9e2c;
+  stroke-width: 2;
+  stroke-opacity: 0.48;
+}
+
+.bp-node--main .bp-node-box {
+  fill: #2d9e2c;
+  stroke: var(--border-ink);
+  stroke-width: 2.2;
+}
+
+.bp-main-pill-bg {
+  fill: #ffffff;
+  stroke: rgba(15, 23, 42, 0.22);
+  stroke-width: 0.75;
+}
+
+.bp-main-pill-text {
+  fill: #1b6e1a;
+  font-family: var(--sans);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+
+.bp-node--main .bp-node-label {
+  fill: #ffffff;
+  font-weight: 700;
+}
+
+.bp-leg-swatch--main {
+  border-radius: 999px;
+  background: #2d9e2c;
+  border-color: var(--border-ink);
+  box-shadow: 0 0 0 2px rgba(45, 158, 44, 0.35);
 }
