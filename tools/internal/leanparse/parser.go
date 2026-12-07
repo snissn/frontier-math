@@ -86,8 +86,40 @@ func ParseFile(absPath, relPath string, tax *Taxonomy, ann *AnnotationIndex) ([]
 	return ParseSource(string(data), relPath, tax, ann), nil
 }
 
+// ParseFileSelect reads and parses a single Lean 4 file, optionally filtering
+// declarations via selectFn before extracting proof-body identifier references
+// only for the kept declarations while preserving original declaration line
+// boundaries from the full file.
+func ParseFileSelect(absPath, relPath string, tax *Taxonomy, ann *AnnotationIndex, selectFn func([]Decl) []Decl) ([]Decl, error) {
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSourceSelect(string(data), relPath, tax, ann, selectFn), nil
+}
+
 // ParseSource parses Lean 4 source text without regexes.
 func ParseSource(src, relPath string, tax *Taxonomy, ann *AnnotationIndex) []Decl {
+	lines, decls := parseSourceDecls(src, relPath, tax, ann)
+	populateBodyRefs(lines, decls)
+	return decls
+}
+
+// ParseSourceSelect parses Lean 4 source text, applies selectFn (if non-nil) to
+// choose kept declarations, and populates BodyRefs only on the kept declarations
+// using the original declaration line boundaries.
+func ParseSourceSelect(src, relPath string, tax *Taxonomy, ann *AnnotationIndex, selectFn func([]Decl) []Decl) []Decl {
+	lines, allDecls := parseSourceDecls(src, relPath, tax, ann)
+	if selectFn == nil {
+		populateBodyRefs(lines, allDecls)
+		return allDecls
+	}
+	kept := selectFn(allDecls)
+	populateBodyRefsWithSpans(lines, allDecls, kept)
+	return kept
+}
+
+func parseSourceDecls(src, relPath string, tax *Taxonomy, ann *AnnotationIndex) ([]string, []Decl) {
 	relSlash := filepath.ToSlash(relPath)
 	module := strings.TrimSuffix(relSlash, ".lean")
 	module = strings.ReplaceAll(module, "/", ".")
@@ -343,8 +375,7 @@ func ParseSource(src, relPath string, tax *Taxonomy, ann *AnnotationIndex) []Dec
 		pendingAttr = nil
 	}
 
-	populateBodyRefs(lines, decls)
-	return decls
+	return lines, decls
 }
 
 var leanBodyStopwords = map[string]bool{
@@ -388,17 +419,30 @@ var leanBodyStopwords = map[string]bool{
 }
 
 func populateBodyRefs(lines []string, decls []Decl) {
-	if len(decls) == 0 {
+	populateBodyRefsWithSpans(lines, decls, decls)
+}
+
+func populateBodyRefsWithSpans(lines []string, allDecls, kept []Decl) {
+	if len(kept) == 0 {
 		return
 	}
-	for i := range decls {
-		startLine := decls[i].Line - 1
+	for i := range kept {
+		startLine := kept[i].Line - 1
 		if startLine < 0 || startLine >= len(lines) {
 			continue
 		}
 		endLine := len(lines)
-		if i+1 < len(decls) {
-			nextStart := decls[i+1].Line - 1
+		lo, hi := 0, len(allDecls)
+		for lo < hi {
+			mid := lo + (hi-lo)/2
+			if allDecls[mid].Line <= kept[i].Line {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo < len(allDecls) {
+			nextStart := allDecls[lo].Line - 1
 			if nextStart < endLine {
 				endLine = nextStart
 			}
@@ -406,7 +450,7 @@ func populateBodyRefs(lines []string, decls []Decl) {
 		if endLine <= startLine {
 			continue
 		}
-		decls[i].BodyRefs = extractBodyRefs(lines[startLine:endLine], decls[i].Name, decls[i].Short)
+		kept[i].BodyRefs = extractBodyRefs(lines[startLine:endLine], kept[i].Name, kept[i].Short)
 	}
 }
 

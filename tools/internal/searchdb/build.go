@@ -72,53 +72,106 @@ const (
 	maxMainTheoremsPerPaper      = 3
 )
 
-// graphSymInterner interns declaration names and body-ref identifiers to compact
-// pointer-free uint32 IDs during BuildIndex so paperAccum.graphDecls never
-// retains millions of Go strings in RAM simultaneously.
-type graphSymInterner struct {
-	symToID map[string]uint32
-	nextID  uint32
-}
+const (
+	fnv64Offset = 14695981039346656037
+	fnv64Prime  = 1099511628211
+)
 
-func newGraphSymInterner() *graphSymInterner {
-	return &graphSymInterner{
-		symToID: make(map[string]uint32, 16384),
-	}
-}
-
-func (g *graphSymInterner) intern(s string) uint32 {
+// fnv64a hashes a symbol/module/file name into a zero-alloc pointer-free uint64.
+// Empty strings hash to 0; non-empty strings never return 0.
+func fnv64a(s string) uint64 {
 	if s == "" {
 		return 0
 	}
-	if id, ok := g.symToID[s]; ok {
-		return id
+	var h uint64 = fnv64Offset
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= fnv64Prime
 	}
-	g.nextID++
-	id := g.nextID
-	// Clone so the intern table never pins a full source file buffer.
-	g.symToID[strings.Clone(s)] = id
-	return id
+	if h == 0 {
+		return 1
+	}
+	return h
 }
 
+const (
+	graphKindOther uint8 = iota
+	graphKindDef
+	graphKindLemma
+	graphKindTheorem
+	graphKindMegatheorem
+)
+
+const (
+	graphFlagMega       uint8 = 1 << 0
+	graphFlagIsMainFile uint8 = 1 << 1
+)
+
+func graphKindCode(kind string) uint8 {
+	switch kind {
+	case "theorem":
+		return graphKindTheorem
+	case "lemma":
+		return graphKindLemma
+	case "megatheorem":
+		return graphKindMegatheorem
+	case "def":
+		return graphKindDef
+	default:
+		return graphKindOther
+	}
+}
+
+// paperGraphDecl stores only pointer-free scalars and uint64 FNV-1a hashes so
+// paperAccum.graphDecls retains zero Go strings in RAM during BuildIndex.
+// Full ProofGraphNode metadata is hydrated lazily from checkpointed dblk:<id>
+// blocks only for the final <= 64 winning nodes per paper.
 type paperGraphDecl struct {
-	node        ProofGraphNode
-	nameID      uint32
-	shortID     uint32
-	qualRefIDs  []uint32
-	shortRefIDs []uint32
+	id             uint32
+	line           uint32
+	kindCode       uint8
+	flags          uint8
+	nameHash       uint64
+	shortHash      uint64
+	modHash        uint64
+	fileHash       uint64
+	qualRefHashes  []uint64
+	shortRefHashes []uint64
 }
 
-func graphDeclPriority(n ProofGraphNode) int {
-	if n.Mega || n.Kind == "megatheorem" {
+func (d paperGraphDecl) isMega() bool {
+	return (d.flags&graphFlagMega) != 0 || d.kindCode == graphKindMegatheorem
+}
+
+func (d paperGraphDecl) isMainFile() bool {
+	return (d.flags & graphFlagIsMainFile) != 0
+}
+
+func (d paperGraphDecl) isTheorem() bool {
+	return d.isMega() || d.kindCode == graphKindTheorem || d.kindCode == graphKindLemma
+}
+
+func (d paperGraphDecl) kindRank() int {
+	if d.isMega() {
+		return 0
+	}
+	if d.kindCode == graphKindTheorem || d.kindCode == graphKindLemma {
+		return 1
+	}
+	return 2
+}
+
+func (d paperGraphDecl) priority() int {
+	if d.isMega() {
 		return 3
 	}
-	if isMainTheoremFile(n.File) {
-		if isTheoremKind(n.Kind, n.Mega) {
+	if d.isMainFile() {
+		if d.isTheorem() {
 			return 3
 		}
 		return 2
 	}
-	if isTheoremKind(n.Kind, n.Mega) {
+	if d.isTheorem() {
 		return 1
 	}
 	return 0
@@ -129,7 +182,7 @@ func (p *paperAccum) addGraphDecl(gd paperGraphDecl) {
 		p.graphDecls = append(p.graphDecls, gd)
 		return
 	}
-	inPrio := graphDeclPriority(gd.node)
+	inPrio := gd.priority()
 	if inPrio == 0 {
 		return
 	}
@@ -138,7 +191,7 @@ func (p *paperAccum) addGraphDecl(gd paperGraphDecl) {
 	victimIdx := -1
 	victimPrio := inPrio
 	for i := range p.graphDecls {
-		prio := graphDeclPriority(p.graphDecls[i].node)
+		prio := p.graphDecls[i].priority()
 		if prio < victimPrio {
 			victimIdx = i
 			victimPrio = prio
@@ -735,7 +788,6 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 	// Stream-parse files in bounded chunks to keep peak RAM low even on 85k+ files.
 	const chunkSize = 256
 	totalFiles := len(tasks)
-	symInterner := newGraphSymInterner()
 	buildStart := time.Now()
 	for chunkStart := 0; chunkStart < len(tasks); chunkStart += chunkSize {
 		chunkEnd := min(chunkStart+chunkSize, len(tasks))
@@ -754,14 +806,17 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 					if src.Mode == "deepmind-paperlib" {
 						srcAnn = ann
 					}
-					decls, parseErr := leanparse.ParseFile(ft.absPath, ft.relPath, tax, srcAnn)
 					maxPerFile := src.MaxDeclsPerFile
 					if maxPerFile == 0 {
 						maxPerFile = opts.MaxDeclsPerFile
 					}
-					if parseErr == nil && maxPerFile > 0 {
-						decls = selectFileDecls(decls, maxPerFile)
+					var selectFn func([]leanparse.Decl) []leanparse.Decl
+					if maxPerFile > 0 {
+						selectFn = func(decls []leanparse.Decl) []leanparse.Decl {
+							return selectFileDecls(decls, maxPerFile)
+						}
 					}
+					decls, parseErr := leanparse.ParseFileSelect(ft.absPath, ft.relPath, tax, srcAnn, selectFn)
 					for di := range decls {
 						if decls[di].Lab == "" {
 							decls[di].Lab = src.Lab
@@ -1012,11 +1067,11 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 						}
 						if !graphDeclInit {
 							graphDeclInit = true
-							var shortID uint32
+							var shortHash uint64
 							if len(rec.Short) >= 3 {
-								shortID = symInterner.intern(rec.Short)
+								shortHash = fnv64a(rec.Short)
 							}
-							var qualRefIDs, shortRefIDs []uint32
+							var qualRefHashes, shortRefHashes []uint64
 							if len(d.BodyRefs) > 0 {
 								limit := len(d.BodyRefs)
 								if limit > maxGraphRefsPerDecl {
@@ -1024,27 +1079,34 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 								}
 								for _, bref := range d.BodyRefs[:limit] {
 									if strings.IndexByte(bref, '.') >= 0 {
-										qualRefIDs = append(qualRefIDs, symInterner.intern(bref))
+										qualRefHashes = append(qualRefHashes, fnv64a(bref))
 									} else if len(bref) >= 3 {
-										shortRefIDs = append(shortRefIDs, symInterner.intern(bref))
+										shortRefHashes = append(shortRefHashes, fnv64a(bref))
 									}
 								}
 							}
+							var flags uint8
+							if rec.Mega {
+								flags |= graphFlagMega
+							}
+							if isMainTheoremFile(rec.File) {
+								flags |= graphFlagIsMainFile
+							}
+							var line uint32
+							if rec.Line > 0 {
+								line = uint32(rec.Line)
+							}
 							graphDecl = paperGraphDecl{
-								node: ProofGraphNode{
-									ID:     rec.ID,
-									Name:   strings.Clone(rec.Name),
-									Short:  strings.Clone(rec.Short),
-									Kind:   rec.Kind,
-									Mega:   rec.Mega,
-									Line:   rec.Line,
-									Module: rec.Module,
-									File:   rec.File,
-								},
-								nameID:      symInterner.intern(rec.Name),
-								shortID:     shortID,
-								qualRefIDs:  qualRefIDs,
-								shortRefIDs: shortRefIDs,
+								id:             rec.ID,
+								line:           line,
+								kindCode:       graphKindCode(rec.Kind),
+								flags:          flags,
+								nameHash:       fnv64a(rec.Name),
+								shortHash:      shortHash,
+								modHash:        fnv64a(rec.Module),
+								fileHash:       fnv64a(rec.File),
+								qualRefHashes:  qualRefHashes,
+								shortRefHashes: shortRefHashes,
 							}
 						}
 						pa.addGraphDecl(graphDecl)
@@ -1142,9 +1204,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			}
 		}
 	}
-	// Release symbol interner and parsing-only structures immediately after the
-	// Lean file loop; buildPaperProofGraph resolves edges using uint32 IDs only.
-	symInterner = nil
+	// Release parsing-only structures immediately after the Lean file loop.
 	tasks = nil
 	eraPapersBySrc = nil
 	ann = nil
@@ -1483,7 +1543,59 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		pa.decls = nil
 		pa.extraMegas = nil
 		inBatch++
-		graph := buildPaperProofGraph(pa.graphDecls, pa.totalDecls)
+		var blockCache map[uint32][]DeclRecord
+		hydrateNode := func(id uint32) (ProofGraphNode, bool) {
+			if id == 0 {
+				return ProofGraphNode{}, false
+			}
+			if blockCache == nil {
+				blockCache = make(map[uint32][]DeclRecord, 8)
+			}
+			blockID := (id - 1) / DeclBlockSize
+			slot := int((id - 1) % DeclBlockSize)
+			recs, ok := blockCache[blockID]
+			if !ok {
+				raw, err := db.Get(KeyDeclBlock(blockID))
+				if err != nil || len(raw) == 0 {
+					blockCache[blockID] = nil
+					return ProofGraphNode{}, false
+				}
+				if err := json.Unmarshal(raw, &recs); err != nil {
+					blockCache[blockID] = nil
+					return ProofGraphNode{}, false
+				}
+				blockCache[blockID] = recs
+			}
+			if slot < len(recs) && recs[slot].ID == id {
+				r := recs[slot]
+				return ProofGraphNode{
+					ID:     r.ID,
+					Name:   r.Name,
+					Short:  r.Short,
+					Kind:   r.Kind,
+					Mega:   r.Mega,
+					Line:   r.Line,
+					Module: r.Module,
+					File:   r.File,
+				}, true
+			}
+			for _, r := range recs {
+				if r.ID == id {
+					return ProofGraphNode{
+						ID:     r.ID,
+						Name:   r.Name,
+						Short:  r.Short,
+						Kind:   r.Kind,
+						Mega:   r.Mega,
+						Line:   r.Line,
+						Module: r.Module,
+						File:   r.File,
+					}, true
+				}
+			}
+			return ProofGraphNode{}, false
+		}
+		graph := buildPaperProofGraph(pa.graphDecls, pa.totalDecls, hydrateNode)
 		pa.graphDecls = nil
 		if graph != nil && len(graph.Edges) > 0 {
 			graphBytes, err := json.Marshal(graph)
@@ -1682,49 +1794,41 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 	return manifest, nil
 }
 
-func graphNodeKindRank(n ProofGraphNode) int {
-	if n.Mega || n.Kind == "megatheorem" {
-		return 0
-	}
-	if n.Kind == "theorem" || n.Kind == "lemma" {
-		return 1
-	}
-	return 2
-}
-
 // buildPaperProofGraph resolves directed intra-paper proof-body dependencies
 // (from -> to, where `to` references `from` in its signature or proof body)
-// and returns a bounded PaperProofGraph, or nil if no edges exist.
-func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGraph {
+// purely on pointer-free uint32 IDs and uint64 FNV-1a hashes, then hydrates
+// ProofGraphNode metadata via hydrateNode ONLY for the final <= 64 winning
+// nodes after backward prerequisite BFS and edge capping.
+func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int, hydrateNode func(id uint32) (ProofGraphNode, bool)) *PaperProofGraph {
 	if len(decls) < 2 {
 		return nil
 	}
 
-	byFull := make(map[uint32][]int, len(decls))
-	byShort := make(map[uint32][]int, len(decls))
-	nodeByID := make(map[uint32]ProofGraphNode, len(decls))
+	byFull := make(map[uint64][]int, len(decls))
+	byShort := make(map[uint64][]int, len(decls))
+	idxByID := make(map[uint32]int, len(decls))
 	for i, d := range decls {
-		nodeByID[d.node.ID] = d.node
-		if d.nameID != 0 {
-			byFull[d.nameID] = append(byFull[d.nameID], i)
+		idxByID[d.id] = i
+		if d.nameHash != 0 {
+			byFull[d.nameHash] = append(byFull[d.nameHash], i)
 		}
-		if d.shortID != 0 {
-			byShort[d.shortID] = append(byShort[d.shortID], i)
+		if d.shortHash != 0 {
+			byShort[d.shortHash] = append(byShort[d.shortHash], i)
 		}
 	}
 
-	pickCandidate := func(cands []int, to ProofGraphNode) (int, bool) {
+	pickCandidate := func(cands []int, to paperGraphDecl) (int, bool) {
 		bestIdx := -1
 		bestSameMod := false
 		for _, ci := range cands {
-			from := decls[ci].node
-			if from.ID == to.ID {
+			from := decls[ci]
+			if from.id == to.id {
 				continue
 			}
-			if from.File != "" && from.File == to.File && from.Line >= to.Line {
+			if from.fileHash != 0 && from.fileHash == to.fileHash && from.line >= to.line {
 				continue
 			}
-			sameMod := from.Module != "" && from.Module == to.Module
+			sameMod := from.modHash != 0 && from.modHash == to.modHash
 			if bestIdx < 0 {
 				bestIdx = ci
 				bestSameMod = sameMod
@@ -1737,15 +1841,15 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 				}
 				continue
 			}
-			best := decls[bestIdx].node
-			if from.File != "" && from.File == to.File && best.File == to.File {
+			best := decls[bestIdx]
+			if from.fileHash != 0 && from.fileHash == to.fileHash && best.fileHash == to.fileHash {
 				// Closest preceding declaration in the same file.
-				if from.Line > best.Line {
+				if from.line > best.line {
 					bestIdx = ci
 				}
 				continue
 			}
-			if from.ID < best.ID {
+			if from.id < best.id {
 				bestIdx = ci
 			}
 		}
@@ -1757,50 +1861,50 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 
 	var edges []ProofGraphEdge
 	for _, to := range decls {
-		if len(to.qualRefIDs) == 0 && len(to.shortRefIDs) == 0 {
+		if len(to.qualRefHashes) == 0 && len(to.shortRefHashes) == 0 {
 			continue
 		}
 		seenFrom := make(map[uint32]struct{}, 8)
-		var qualifiedShortMatched map[uint32]struct{}
+		var qualifiedShortMatched map[uint64]struct{}
 
 		// Pass 1: resolve qualified (dotted) references first.
-		for _, refID := range to.qualRefIDs {
-			cands := byFull[refID]
+		for _, refHash := range to.qualRefHashes {
+			cands := byFull[refHash]
 			if len(cands) == 0 {
 				continue
 			}
-			if ci, ok := pickCandidate(cands, to.node); ok {
+			if ci, ok := pickCandidate(cands, to); ok {
 				from := decls[ci]
-				fromID := from.node.ID
+				fromID := from.id
 				if _, dup := seenFrom[fromID]; !dup {
 					seenFrom[fromID] = struct{}{}
-					edges = append(edges, ProofGraphEdge{From: fromID, To: to.node.ID})
+					edges = append(edges, ProofGraphEdge{From: fromID, To: to.id})
 				}
-				if from.shortID != 0 {
+				if from.shortHash != 0 {
 					if qualifiedShortMatched == nil {
-						qualifiedShortMatched = make(map[uint32]struct{}, 4)
+						qualifiedShortMatched = make(map[uint64]struct{}, 4)
 					}
-					qualifiedShortMatched[from.shortID] = struct{}{}
+					qualifiedShortMatched[from.shortHash] = struct{}{}
 				}
 			}
 		}
 
 		// Pass 2: resolve unqualified short-name references.
-		for _, refID := range to.shortRefIDs {
+		for _, refHash := range to.shortRefHashes {
 			if qualifiedShortMatched != nil {
-				if _, already := qualifiedShortMatched[refID]; already {
+				if _, already := qualifiedShortMatched[refHash]; already {
 					continue
 				}
 			}
-			cands := byShort[refID]
+			cands := byShort[refHash]
 			if len(cands) == 0 {
 				continue
 			}
-			if ci, ok := pickCandidate(cands, to.node); ok {
-				fromID := decls[ci].node.ID
+			if ci, ok := pickCandidate(cands, to); ok {
+				fromID := decls[ci].id
 				if _, dup := seenFrom[fromID]; !dup {
 					seenFrom[fromID] = struct{}{}
-					edges = append(edges, ProofGraphEdge{From: fromID, To: to.node.ID})
+					edges = append(edges, ProofGraphEdge{From: fromID, To: to.id})
 				}
 			}
 		}
@@ -1840,7 +1944,8 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 	// Identify up to maxMainTheoremsPerPaper (3) Main Theorem(s) for the paper.
 	// Candidates must have inDegree > 0 so backward prerequisite traversal is non-empty.
 	type mainCand struct {
-		node      ProofGraphNode
+		id        uint32
+		line      uint32
 		score     int
 		ancestors int
 	}
@@ -1854,13 +1959,14 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 		if len(inList) == 0 {
 			continue
 		}
-		n, ok := nodeByID[id]
+		di, ok := idxByID[id]
 		if !ok {
 			continue
 		}
+		d := decls[di]
 		anc := countAncestors(id)
-		isMega := n.Mega || n.Kind == "megatheorem"
-		isMainFile := isMainTheoremFile(n.File)
+		isMega := d.isMega()
+		isMainFile := d.isMainFile()
 		isSink := outDegree[id] == 0
 
 		score := anc*100 + len(inList)*10
@@ -1868,21 +1974,21 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 			score += 1_000_000
 		}
 		if isMainFile {
-			if n.Kind == "theorem" || isMega {
+			if d.kindCode == graphKindTheorem || isMega {
 				score += 500_000
-			} else if n.Kind == "lemma" {
+			} else if d.kindCode == graphKindLemma {
 				score += 300_000
 			}
 		}
 		if isSink {
 			score += 100_000
 		}
-		if n.Kind == "theorem" {
+		if d.kindCode == graphKindTheorem {
 			score += 5_000
 		}
-		c := mainCand{node: n, score: score, ancestors: anc}
+		c := mainCand{id: d.id, line: d.line, score: score, ancestors: anc}
 
-		if isTheoremKind(n.Kind, n.Mega) {
+		if d.isTheorem() {
 			anyThmCands = append(anyThmCands, c)
 			if isMainFile {
 				mainFileCands = append(mainFileCands, c)
@@ -1903,10 +2009,10 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 			if cands[i].ancestors != cands[j].ancestors {
 				return cands[i].ancestors > cands[j].ancestors
 			}
-			if cands[i].node.Line != cands[j].node.Line {
-				return cands[i].node.Line > cands[j].node.Line
+			if cands[i].line != cands[j].line {
+				return cands[i].line > cands[j].line
 			}
-			return cands[i].node.ID < cands[j].node.ID
+			return cands[i].id < cands[j].id
 		})
 	}
 
@@ -1925,7 +2031,7 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 
 	mainIDs := make([]uint32, 0, min(len(chosenPool), maxMainTheoremsPerPaper))
 	for i := 0; i < len(chosenPool) && len(mainIDs) < maxMainTheoremsPerPaper; i++ {
-		mainIDs = append(mainIDs, chosenPool[i].node.ID)
+		mainIDs = append(mainIDs, chosenPool[i].id)
 	}
 	if len(mainIDs) == 0 {
 		return nil
@@ -1934,7 +2040,7 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 	// Goal-directed backward prerequisite BFS from mainIDs, bounded to
 	// maxGraphNodesPerPaper (64), preferring shortest paths to mainIDs and
 	// theorem/lemma nodes over trivial helper defs.
-	selectedDist := make(map[uint32]int, min(len(nodeByID), maxGraphNodesPerPaper))
+	selectedDist := make(map[uint32]int, min(len(idxByID), maxGraphNodesPerPaper))
 	frontier := make([]uint32, 0, len(mainIDs))
 	for _, id := range mainIDs {
 		if _, seen := selectedDist[id]; !seen {
@@ -1959,17 +2065,17 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 			nextLevel = append(nextLevel, id)
 		}
 		sort.Slice(nextLevel, func(i, j int) bool {
-			ni, nj := nodeByID[nextLevel[i]], nodeByID[nextLevel[j]]
-			ri, rj := graphNodeKindRank(ni), graphNodeKindRank(nj)
+			di, dj := decls[idxByID[nextLevel[i]]], decls[idxByID[nextLevel[j]]]
+			ri, rj := di.kindRank(), dj.kindRank()
 			if ri != rj {
 				return ri < rj
 			}
-			di := degree[ni.ID]
-			dj := degree[nj.ID]
-			if di != dj {
-				return di > dj
+			degi := degree[di.id]
+			degj := degree[dj.id]
+			if degi != degj {
+				return degi > degj
 			}
-			return ni.ID < nj.ID
+			return di.id < dj.id
 		})
 		remaining := maxGraphNodesPerPaper - len(selectedDist)
 		if len(nextLevel) > remaining {
@@ -2003,8 +2109,8 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 			if distI != distJ {
 				return distI < distJ
 			}
-			ri := min(graphNodeKindRank(nodeByID[ei.From]), graphNodeKindRank(nodeByID[ei.To]))
-			rj := min(graphNodeKindRank(nodeByID[ej.From]), graphNodeKindRank(nodeByID[ej.To]))
+			ri := min(decls[idxByID[ei.From]].kindRank(), decls[idxByID[ei.To]].kindRank())
+			rj := min(decls[idxByID[ej.From]].kindRank(), decls[idxByID[ej.To]].kindRank())
 			if ri != rj {
 				return ri < rj
 			}
@@ -2021,16 +2127,26 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 		edges = edges[:maxGraphEdgesPerPaper]
 	}
 
-	// Keep only nodes referenced by the final edge set, sorted deterministically.
+	// Keep only nodes referenced by the final edge set, sorted deterministically,
+	// and hydrate full ProofGraphNode metadata only for these <= 64 winners.
 	finalSet := make(map[uint32]struct{}, len(selectedDist))
 	for _, e := range edges {
 		finalSet[e.From] = struct{}{}
 		finalSet[e.To] = struct{}{}
 	}
-	nodes := make([]ProofGraphNode, 0, len(finalSet))
+	finalIDs := make([]uint32, 0, len(finalSet))
 	for id := range finalSet {
-		if n, ok := nodeByID[id]; ok {
-			nodes = append(nodes, n)
+		finalIDs = append(finalIDs, id)
+	}
+	sort.Slice(finalIDs, func(i, j int) bool {
+		return finalIDs[i] < finalIDs[j]
+	})
+	nodes := make([]ProofGraphNode, 0, len(finalIDs))
+	if hydrateNode != nil {
+		for _, id := range finalIDs {
+			if n, ok := hydrateNode(id); ok {
+				nodes = append(nodes, n)
+			}
 		}
 	}
 	finalMainIDs := make([]uint32, 0, len(mainIDs))
@@ -2039,9 +2155,6 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 			finalMainIDs = append(finalMainIDs, id)
 		}
 	}
-	sort.Slice(nodes, func(i, j int) bool {
-		return nodes[i].ID < nodes[j].ID
-	})
 	sort.Slice(edges, func(i, j int) bool {
 		if edges[i].From != edges[j].From {
 			return edges[i].From < edges[j].From
