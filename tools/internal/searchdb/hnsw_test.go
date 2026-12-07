@@ -679,6 +679,40 @@ func TestHNSWConcurrentQueries(t *testing.T) {
 	}
 }
 
+func TestSelectTopIDs_PreservesHighVecRankBoostWithHighDocIDs(t *testing.T) {
+	eng := &Engine{
+		megaSet:    map[uint32]struct{}{1: {}, 2: {}, 3: {}},
+		carrierSet: map[uint32]struct{}{1: {}, 4: {}},
+	}
+
+	candidates := make([]uint32, 0, 200)
+	for id := uint32(1); id <= 197; id++ {
+		candidates = append(candidates, id)
+	}
+	// High docIDs that would be truncated by docID ordering without vecRankBoost.
+	highVecIDs := []uint32{90001, 90002, 90003}
+	candidates = append(candidates, highVecIDs...)
+
+	exactLastSet := map[uint32]struct{}{1: {}, 2: {}}
+	vecRankBoost := map[uint32]float64{
+		90002: 35.0,
+		90003: 28.0,
+		90001: 15.0,
+	}
+
+	got := eng.selectTopIDs(candidates, nil, exactLastSet, vecRankBoost, maxRankHydrate)
+	if len(got) != maxRankHydrate {
+		t.Fatalf("selectTopIDs returned %d IDs, want %d", len(got), maxRankHydrate)
+	}
+	// Top 3 must be the high-vecRankBoost docIDs in descending boost order.
+	wantTop := []uint32{90002, 90003, 90001}
+	for i, w := range wantTop {
+		if got[i] != w {
+			t.Fatalf("got[%d] = %d, want %d (full top 5: %v)", i, got[i], w, got[:5])
+		}
+	}
+}
+
 func TestDotInt8UnrolledCorrectness(t *testing.T) {
 	rng := rand.New(rand.NewSource(777))
 	for _, n := range []int{0, 1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 255, 256} {
