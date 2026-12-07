@@ -1543,3 +1543,129 @@ func TestEnsureFacets_BundleVsLegacyFallbackParity(t *testing.T) {
 		t.Fatalf("internal facet posting lists mismatch between bundled and legacy")
 	}
 }
+
+func TestGraphSymInternerAndGraphDeclsCapPreservesMainTheorems(t *testing.T) {
+	interner := newGraphSymInterner()
+	if id := interner.intern(""); id != 0 {
+		t.Fatalf("expected empty string to intern to 0, got %d", id)
+	}
+	idA1 := interner.intern("Foo.bar")
+	idA2 := interner.intern("Foo.bar")
+	idB := interner.intern("bar")
+	if idA1 == 0 || idA1 != idA2 || idA1 == idB {
+		t.Fatalf("unexpected interned IDs: idA1=%d idA2=%d idB=%d", idA1, idA2, idB)
+	}
+
+	// Fill paperAccum.graphDecls with maxGraphDeclsPerPaper helper defs, then
+	// verify theorem/lemma/Main.lean/Mega entries replace non-theorem slots and
+	// are never dropped, while additional helper defs do not evict theorems.
+	pa := &paperAccum{id: "test-paper"}
+	for i := 1; i <= maxGraphDeclsPerPaper; i++ {
+		name := fmt.Sprintf("Paper.helper_def_%d", i)
+		short := fmt.Sprintf("helper_def_%d", i)
+		pa.addGraphDecl(paperGraphDecl{
+			node: ProofGraphNode{
+				ID:     uint32(i),
+				Name:   name,
+				Short:  short,
+				Kind:   "def",
+				File:   "PaperLib/Helpers.lean",
+				Module: "PaperLib.Helpers",
+				Line:   i,
+			},
+			nameID:  interner.intern(name),
+			shortID: interner.intern(short),
+		})
+	}
+	if len(pa.graphDecls) != maxGraphDeclsPerPaper {
+		t.Fatalf("expected %d graphDecls, got %d", maxGraphDeclsPerPaper, len(pa.graphDecls))
+	}
+
+	mainID := uint32(maxGraphDeclsPerPaper + 1)
+	megaID := uint32(maxGraphDeclsPerPaper + 2)
+	thmID := uint32(maxGraphDeclsPerPaper + 3)
+	extraDefID := uint32(maxGraphDeclsPerPaper + 4)
+
+	pa.addGraphDecl(paperGraphDecl{
+		node: ProofGraphNode{
+			ID:     thmID,
+			Name:   "Paper.key_lemma",
+			Short:  "key_lemma",
+			Kind:   "lemma",
+			File:   "PaperLib/Lemmas.lean",
+			Module: "PaperLib.Lemmas",
+			Line:   10,
+		},
+		nameID:      interner.intern("Paper.key_lemma"),
+		shortID:     interner.intern("key_lemma"),
+		shortRefIDs: []uint32{interner.intern("helper_def_10")},
+	})
+	pa.addGraphDecl(paperGraphDecl{
+		node: ProofGraphNode{
+			ID:     mainID,
+			Name:   "Paper.main_result",
+			Short:  "main_result",
+			Kind:   "theorem",
+			File:   "PaperLib/Main.lean",
+			Module: "PaperLib.Main",
+			Line:   20,
+		},
+		nameID:      interner.intern("Paper.main_result"),
+		shortID:     interner.intern("main_result"),
+		shortRefIDs: []uint32{interner.intern("key_lemma")},
+	})
+	pa.addGraphDecl(paperGraphDecl{
+		node: ProofGraphNode{
+			ID:     megaID,
+			Name:   "Paper.mega_result",
+			Short:  "mega_result",
+			Kind:   "theorem",
+			Mega:   true,
+			File:   "PaperLib/Results.lean",
+			Module: "PaperLib.Results",
+			Line:   30,
+		},
+		nameID:      interner.intern("Paper.mega_result"),
+		shortID:     interner.intern("mega_result"),
+		shortRefIDs: []uint32{interner.intern("key_lemma")},
+	})
+	pa.addGraphDecl(paperGraphDecl{
+		node: ProofGraphNode{
+			ID:     extraDefID,
+			Name:   "Paper.extra_def",
+			Short:  "extra_def",
+			Kind:   "def",
+			File:   "PaperLib/Helpers.lean",
+			Module: "PaperLib.Helpers",
+			Line:   999,
+		},
+		nameID:  interner.intern("Paper.extra_def"),
+		shortID: interner.intern("extra_def"),
+	})
+
+	if len(pa.graphDecls) != maxGraphDeclsPerPaper {
+		t.Fatalf("expected graphDecls capped at %d, got %d", maxGraphDeclsPerPaper, len(pa.graphDecls))
+	}
+	found := make(map[uint32]bool)
+	for _, gd := range pa.graphDecls {
+		found[gd.node.ID] = true
+	}
+	for _, want := range []uint32{thmID, mainID, megaID} {
+		if !found[want] {
+			t.Fatalf("expected high-priority decl %d to be preserved in graphDecls", want)
+		}
+	}
+	if found[extraDefID] {
+		t.Fatalf("expected late non-theorem def %d not to evict existing slots", extraDefID)
+	}
+
+	// Verify buildPaperProofGraph resolves edges using uint32 IDs after interner is discarded.
+	interner = nil
+	graph := buildPaperProofGraph(pa.graphDecls, maxGraphDeclsPerPaper+4)
+	if graph == nil || len(graph.Edges) == 0 {
+		t.Fatalf("expected non-empty proof graph, got %+v", graph)
+	}
+	if len(graph.MainIDs) == 0 || graph.MainIDs[0] != mainID {
+		t.Fatalf("expected Main.lean theorem %d as top main theorem, got %v", mainID, graph.MainIDs)
+	}
+}
