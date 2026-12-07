@@ -1062,8 +1062,12 @@
     if (page !== introPage) {
       introPage = page;
       const isLanding = page === "areas";
+      const toggleHadFocus = document.activeElement === dom.introToggle;
       dom.introToggle.hidden = isLanding;
       setIntroExpanded(isLanding);
+      if (isLanding && toggleHadFocus) {
+        dom.wsNavAreas.focus({ preventScroll: true });
+      }
     }
   }
 
@@ -1156,6 +1160,8 @@
       else url.searchParams.delete("area");
       if (state.subarea) url.searchParams.set("subarea", state.subarea);
       else url.searchParams.delete("subarea");
+      if (state.dirTab === "areas") url.searchParams.delete("tab");
+      else if (url.searchParams.has("tab")) url.searchParams.set("tab", state.dirTab);
       window.history.replaceState(null, "", url.toString());
     } catch (_) {
       // Ignore history errors in restricted origins.
@@ -4176,6 +4182,7 @@
       return;
     }
     state.dirTab = tab || "areas";
+    syncUrlQuery();
     const tabs = [
       [dom.dirTabAreas, "areas"],
       [dom.dirTabRepos, "repos"],
@@ -4250,7 +4257,6 @@
       updateClearButton();
       state.correctionsOnly = false;
       state.forceFeed = false;
-      syncUrlQuery();
       updateWorkspaceView();
       renderAtlasView();
       switchDirectoryTab(section || "areas");
