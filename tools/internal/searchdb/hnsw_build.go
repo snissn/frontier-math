@@ -3,13 +3,12 @@
 package searchdb
 
 import (
-	"container/heap"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand"
-	"sort"
+	"slices"
 
 	treedb "github.com/snissn/gomap/TreeDB"
 )
@@ -21,40 +20,102 @@ type buildCand struct {
 
 type buildMaxHeap []buildCand
 
-func (h buildMaxHeap) Len() int { return len(h) }
-func (h buildMaxHeap) Less(i, j int) bool {
-	if h[i].score != h[j].score {
-		return h[i].score > h[j].score
+func buildMaxLess(a, b buildCand) bool {
+	if a.score != b.score {
+		return a.score > b.score
 	}
-	return h[i].id < h[j].id
+	return a.id < b.id
 }
-func (h buildMaxHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h *buildMaxHeap) Push(x any)   { *h = append(*h, x.(buildCand)) }
-func (h *buildMaxHeap) Pop() any {
-	old := *h
-	n := len(old)
-	v := old[n-1]
-	*h = old[:n-1]
-	return v
+
+func (h *buildMaxHeap) push(c buildCand) {
+	s := append(*h, c)
+	i := len(s) - 1
+	for i > 0 {
+		p := (i - 1) >> 1
+		if !buildMaxLess(s[i], s[p]) {
+			break
+		}
+		s[i], s[p] = s[p], s[i]
+		i = p
+	}
+	*h = s
+}
+
+func (h *buildMaxHeap) pop() buildCand {
+	s := *h
+	top := s[0]
+	n := len(s) - 1
+	s[0] = s[n]
+	s = s[:n]
+	i := 0
+	for {
+		l := (i << 1) + 1
+		if l >= n {
+			break
+		}
+		best := l
+		r := l + 1
+		if r < n && buildMaxLess(s[r], s[l]) {
+			best = r
+		}
+		if !buildMaxLess(s[best], s[i]) {
+			break
+		}
+		s[i], s[best] = s[best], s[i]
+		i = best
+	}
+	*h = s
+	return top
 }
 
 type buildMinHeap []buildCand
 
-func (h buildMinHeap) Len() int { return len(h) }
-func (h buildMinHeap) Less(i, j int) bool {
-	if h[i].score != h[j].score {
-		return h[i].score < h[j].score
+func buildMinLess(a, b buildCand) bool {
+	if a.score != b.score {
+		return a.score < b.score
 	}
-	return h[i].id > h[j].id
+	return a.id > b.id
 }
-func (h buildMinHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h *buildMinHeap) Push(x any)   { *h = append(*h, x.(buildCand)) }
-func (h *buildMinHeap) Pop() any {
-	old := *h
-	n := len(old)
-	v := old[n-1]
-	*h = old[:n-1]
-	return v
+
+func (h *buildMinHeap) push(c buildCand) {
+	s := append(*h, c)
+	i := len(s) - 1
+	for i > 0 {
+		p := (i - 1) >> 1
+		if !buildMinLess(s[i], s[p]) {
+			break
+		}
+		s[i], s[p] = s[p], s[i]
+		i = p
+	}
+	*h = s
+}
+
+func (h *buildMinHeap) pop() buildCand {
+	s := *h
+	top := s[0]
+	n := len(s) - 1
+	s[0] = s[n]
+	s = s[:n]
+	i := 0
+	for {
+		l := (i << 1) + 1
+		if l >= n {
+			break
+		}
+		best := l
+		r := l + 1
+		if r < n && buildMinLess(s[r], s[l]) {
+			best = r
+		}
+		if !buildMinLess(s[best], s[i]) {
+			break
+		}
+		s[i], s[best] = s[best], s[i]
+		i = best
+	}
+	*h = s
+	return top
 }
 
 type hnswBuildGraph struct {
@@ -75,11 +136,35 @@ type hnswBuildGraph struct {
 
 	visited    []uint32
 	visitEpoch uint32
+
+	// Reusable scratch buffers to minimize per-insert heap allocations.
+	candsBuf     buildMaxHeap
+	resultsBuf   buildMinHeap
+	searchOutBuf []buildCand
+	discardBuf   []uint32
+	nbCandsBuf   []buildCand
 }
 
 func dotInt8(a, b []int8) int32 {
-	var sum int32
-	for i := 0; i < len(a); i++ {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	if n == 0 {
+		return 0
+	}
+	_ = a[n-1]
+	_ = b[n-1]
+	var s0, s1, s2, s3 int32
+	i := 0
+	for ; i+7 < n; i += 8 {
+		s0 += int32(a[i])*int32(b[i]) + int32(a[i+4])*int32(b[i+4])
+		s1 += int32(a[i+1])*int32(b[i+1]) + int32(a[i+5])*int32(b[i+5])
+		s2 += int32(a[i+2])*int32(b[i+2]) + int32(a[i+6])*int32(b[i+6])
+		s3 += int32(a[i+3])*int32(b[i+3]) + int32(a[i+7])*int32(b[i+7])
+	}
+	sum := (s0 + s1) + (s2 + s3)
+	for ; i < n; i++ {
 		sum += int32(a[i]) * int32(b[i])
 	}
 	return sum
@@ -104,14 +189,12 @@ func (g *hnswBuildGraph) searchLayer(qvec []int8, ep uint32, ef int, level int) 
 	g.visited[ep] = epoch
 
 	epScore := dotInt8(qvec, g.vec(ep))
-	cands := &buildMaxHeap{{id: ep, score: epScore}}
-	results := &buildMinHeap{{id: ep, score: epScore}}
-	heap.Init(cands)
-	heap.Init(results)
+	g.candsBuf = append(g.candsBuf[:0], buildCand{id: ep, score: epScore})
+	g.resultsBuf = append(g.resultsBuf[:0], buildCand{id: ep, score: epScore})
 
-	for cands.Len() > 0 {
-		curr := heap.Pop(cands).(buildCand)
-		if results.Len() >= ef && curr.score < (*results)[0].score {
+	for len(g.candsBuf) > 0 {
+		curr := g.candsBuf.pop()
+		if len(g.resultsBuf) >= ef && curr.score < g.resultsBuf[0].score {
 			break
 		}
 		if level >= len(g.neighbors[curr.id]) {
@@ -123,40 +206,49 @@ func (g *hnswBuildGraph) searchLayer(qvec []int8, ep uint32, ef int, level int) 
 			}
 			g.visited[nb] = epoch
 			sc := dotInt8(qvec, g.vec(nb))
-			if results.Len() < ef || sc > (*results)[0].score {
+			if len(g.resultsBuf) < ef || sc > g.resultsBuf[0].score {
 				c := buildCand{id: nb, score: sc}
-				heap.Push(cands, c)
-				heap.Push(results, c)
-				if results.Len() > ef {
-					heap.Pop(results)
+				g.candsBuf.push(c)
+				g.resultsBuf.push(c)
+				if len(g.resultsBuf) > ef {
+					g.resultsBuf.pop()
 				}
 			}
 		}
 	}
 
-	out := make([]buildCand, results.Len())
-	copy(out, *results)
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].score != out[j].score {
-			return out[i].score > out[j].score
+	g.searchOutBuf = append(g.searchOutBuf[:0], g.resultsBuf...)
+	slices.SortFunc(g.searchOutBuf, func(a, b buildCand) int {
+		if a.score != b.score {
+			if a.score > b.score {
+				return -1
+			}
+			return 1
 		}
-		return out[i].id < out[j].id
+		if a.id < b.id {
+			return -1
+		}
+		if a.id > b.id {
+			return 1
+		}
+		return 0
 	})
-	return out
+	return g.searchOutBuf
 }
 
-// selectNeighborsHeuristic implements Malkov & Yashunin Algorithm 4 with keepPruned=true.
-func (g *hnswBuildGraph) selectNeighborsHeuristic(cands []buildCand, maxM int) []uint32 {
+// selectNeighborsHeuristicInto implements Malkov & Yashunin Algorithm 4 with
+// keepPruned=true, writing the selected neighbor IDs into dst (reusing its backing array).
+func (g *hnswBuildGraph) selectNeighborsHeuristicInto(cands []buildCand, maxM int, dst []uint32) []uint32 {
 	if len(cands) <= maxM {
-		out := make([]uint32, len(cands))
-		for i, c := range cands {
-			out[i] = c.id
+		dst = dst[:0]
+		for _, c := range cands {
+			dst = append(dst, c.id)
 		}
-		return out
+		return dst
 	}
 
-	selected := make([]uint32, 0, maxM)
-	discarded := make([]uint32, 0, len(cands))
+	selected := dst[:0]
+	g.discardBuf = g.discardBuf[:0]
 	for _, c := range cands {
 		if len(selected) >= maxM {
 			break
@@ -172,29 +264,68 @@ func (g *hnswBuildGraph) selectNeighborsHeuristic(cands []buildCand, maxM int) [
 		if good {
 			selected = append(selected, c.id)
 		} else {
-			discarded = append(discarded, c.id)
+			g.discardBuf = append(g.discardBuf, c.id)
 		}
 	}
-	for i := 0; i < len(discarded) && len(selected) < maxM; i++ {
-		selected = append(selected, discarded[i])
+	for i := 0; i < len(g.discardBuf) && len(selected) < maxM; i++ {
+		selected = append(selected, g.discardBuf[i])
 	}
 	return selected
+}
+
+func (g *hnswBuildGraph) selectNeighborsHeuristic(cands []buildCand, maxM int) []uint32 {
+	return g.selectNeighborsHeuristicInto(cands, maxM, make([]uint32, 0, maxM+maxM/2+1))
+}
+
+// pruneNeighborsHeuristic prunes nbList down to maxM using Algorithm 4 diversity
+// selection in place, reusing g.nbCandsBuf with zero heap allocations.
+func (g *hnswBuildGraph) pruneNeighborsHeuristic(nb uint32, nbList []uint32, maxM int) []uint32 {
+	if len(nbList) <= maxM {
+		return nbList
+	}
+	nbVec := g.vec(nb)
+	nbCands := g.nbCandsBuf[:0]
+	for _, x := range nbList {
+		nbCands = append(nbCands, buildCand{id: x, score: dotInt8(nbVec, g.vec(x))})
+	}
+	slices.SortFunc(nbCands, func(a, b buildCand) int {
+		if a.score != b.score {
+			if a.score > b.score {
+				return -1
+			}
+			return 1
+		}
+		if a.id < b.id {
+			return -1
+		}
+		if a.id > b.id {
+			return 1
+		}
+		return 0
+	})
+	g.nbCandsBuf = nbCands
+	return g.selectNeighborsHeuristicInto(nbCands, maxM, nbList[:0])
 }
 
 func buildHNSW(docIDs []uint32, vecs []int8, dims int) *hnswBuildGraph {
 	n := len(docIDs)
 	g := &hnswBuildGraph{
-		dims:      dims,
-		count:     n,
-		m:         hnswDefaultM,
-		m0:        hnswDefaultM0,
-		efConst:   hnswDefaultEfConstruction,
-		blockSize: hnswDefaultBlockSize,
-		docIDs:    docIDs,
-		vecs:      vecs,
-		levels:    make([]uint8, n),
-		neighbors: make([][][]uint32, n),
-		visited:   make([]uint32, n),
+		dims:         dims,
+		count:        n,
+		m:            hnswDefaultM,
+		m0:           hnswDefaultM0,
+		efConst:      hnswDefaultEfConstruction,
+		blockSize:    hnswDefaultBlockSize,
+		docIDs:       docIDs,
+		vecs:         vecs,
+		levels:       make([]uint8, n),
+		neighbors:    make([][][]uint32, n),
+		visited:      make([]uint32, n),
+		candsBuf:     make(buildMaxHeap, 0, hnswDefaultEfConstruction*2),
+		resultsBuf:   make(buildMinHeap, 0, hnswDefaultEfConstruction+1),
+		searchOutBuf: make([]buildCand, 0, hnswDefaultEfConstruction),
+		discardBuf:   make([]uint32, 0, hnswDefaultEfConstruction),
+		nbCandsBuf:   make([]buildCand, 0, hnswDefaultM0*2),
 	}
 	if n == 0 {
 		return g
@@ -262,6 +393,7 @@ func buildHNSW(docIDs []uint32, vecs []int8, dims int) *hnswBuildGraph {
 			selected := g.selectNeighborsHeuristic(cands, maxM)
 			g.neighbors[id][lc] = selected
 
+			pruneLimit := maxM + maxM/2
 			for _, nb := range selected {
 				nbList := g.neighbors[nb][lc]
 				dup := false
@@ -275,19 +407,8 @@ func buildHNSW(docIDs []uint32, vecs []int8, dims int) *hnswBuildGraph {
 					continue
 				}
 				nbList = append(nbList, id)
-				if len(nbList) > maxM {
-					nbVec := g.vec(nb)
-					nbCands := make([]buildCand, len(nbList))
-					for i, x := range nbList {
-						nbCands[i] = buildCand{id: x, score: dotInt8(nbVec, g.vec(x))}
-					}
-					sort.Slice(nbCands, func(i, j int) bool {
-						if nbCands[i].score != nbCands[j].score {
-							return nbCands[i].score > nbCands[j].score
-						}
-						return nbCands[i].id < nbCands[j].id
-					})
-					nbList = g.selectNeighborsHeuristic(nbCands, maxM)
+				if len(nbList) > pruneLimit {
+					nbList = g.pruneNeighborsHeuristic(nb, nbList, maxM)
 				}
 				g.neighbors[nb][lc] = nbList
 			}
@@ -296,6 +417,19 @@ func buildHNSW(docIDs []uint32, vecs []int8, dims int) *hnswBuildGraph {
 		if lvl > g.maxLevel {
 			g.entryPoint = id
 			g.maxLevel = lvl
+		}
+	}
+
+	// Final pass: enforce exact maxM / maxM0 degree bounds after lazy reverse-edge pruning.
+	for id := uint32(0); id < uint32(n); id++ {
+		for lc := 0; lc < len(g.neighbors[id]); lc++ {
+			maxM := g.m
+			if lc == 0 {
+				maxM = g.m0
+			}
+			if len(g.neighbors[id][lc]) > maxM {
+				g.neighbors[id][lc] = g.pruneNeighborsHeuristic(id, g.neighbors[id][lc], maxM)
+			}
 		}
 	}
 

@@ -3,6 +3,14 @@ name: Frontier Math Index, Release & Pages
 on:
   push:
     branches: [main]
+    paths:
+      - "tools/internal/**"
+      - "tools/treedb-index/**"
+      - "tools/go.mod"
+      - "tools/go.sum"
+      - "scripts/**"
+      - "repos.json"
+      - ".github/workflows/build-index.yml"
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
@@ -14,7 +22,7 @@ permissions:
 
 concurrency:
   group: frontier-math-pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-and-publish:
@@ -36,13 +44,21 @@ jobs:
           GOOS=js GOARCH=wasm go vet ./treedb-wasm
           go test ./...
 
+      - name: Cache cloned frontier math repositories
+        uses: actions/cache@v4
+        with:
+          path: /tmp/frontier_sources
+          key: frontier-sources-${{ hashFiles('repos.json') }}
+          restore-keys: |
+            frontier-sources-
+
       - name: Fetch frontier AI lab math repositories
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 scripts/fetch_sources.py repos.json /tmp/frontier_sources /tmp/sources_resolved.json
 
-      - name: Build unified multi-lab TreeDB index + Potion-8M vectors & packs
+      - name: Build unified TreeDB index
         working-directory: tools
         run: |
           go build -trimpath -o /tmp/treedb-index ./treedb-index
@@ -54,14 +70,23 @@ jobs:
             --max-decls-per-file 7 \
             --semantic-docs-out /tmp/semantic_docs.jsonl \
             --no-pack
+
+      - name: Encode Potion-8M vectors
+        run: |
           pip install --quiet model2vec numpy
-          python3 ../scripts/build_potion_vectors.py /tmp/semantic_docs.jsonl /tmp/potion_vocab.bin /tmp/doc_vectors.bin
+          python3 scripts/build_potion_vectors.py /tmp/semantic_docs.jsonl /tmp/potion_vocab.bin /tmp/doc_vectors.bin
+
+      - name: Import HNSW u4 vectors & build packs
+        run: |
           /tmp/treedb-index embed-import \
             --work-dir /tmp/treedb_work \
             --vocab-bin /tmp/potion_vocab.bin \
             --docs-bin /tmp/doc_vectors.bin \
             --out /tmp/dist/data \
             --max-pack-mb 750
+
+      - name: Verify TreeDB pack
+        run: |
           /tmp/treedb-index verify --pack /tmp/dist/data/formal-papers-treedb.tar.gz --max-pack-mb 750
 
       - name: Build slim TreeDB/readonly WASM (~5.1 MiB raw / 1.4 MiB gzip)
