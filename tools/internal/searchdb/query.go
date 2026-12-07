@@ -18,7 +18,7 @@ import (
 const (
 	maxPrefixExpansionTokens = 32
 	prefixExpandThreshold    = 25
-	maxRankHydrate           = 250
+	maxRankHydrate           = 64
 	defaultGetManyWorkers    = 16
 )
 
@@ -600,7 +600,7 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 			}
 		}
 		if len(filterOnlyLists) == 0 || allowedSet != nil {
-			vecHits, vErr := e.vectorSearch(terms, allowedSet, 80)
+			vecHits, vErr := e.vectorSearch(terms, allowedSet, maxRankHydrate)
 			if vErr == nil && len(vecHits) > 0 {
 				vecRankBoost = make(map[uint32]float64, len(vecHits))
 				if len(candidates) == 0 {
@@ -683,7 +683,7 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 	windowCap := max(maxRankHydrate, offset+limit)
 	selectedIDs := candidates
 	if len(candidates) > windowCap {
-		selectedIDs = e.selectTopIDs(candidates, termLists, exactLastSet, windowCap)
+		selectedIDs = e.selectTopIDs(candidates, termLists, exactLastSet, vecRankBoost, windowCap)
 	}
 
 	recs, err := e.hydrateDecls(selectedIDs, false)
@@ -804,24 +804,29 @@ type scoredDecl struct {
 	score float64
 }
 
-func (e *Engine) selectTopIDs(candidates []uint32, _ [][]uint32, exactLastSet map[uint32]struct{}, capN int) []uint32 {
+func (e *Engine) selectTopIDs(candidates []uint32, _ [][]uint32, exactLastSet map[uint32]struct{}, vecRankBoost map[uint32]float64, capN int) []uint32 {
 	type idScore struct {
 		id    uint32
-		score int
+		score float64
 	}
 	scored := make([]idScore, len(candidates))
 	for i, id := range candidates {
-		s := 0
+		var s float64
 		if exactLastSet != nil {
 			if _, ok := exactLastSet[id]; ok {
-				s += 8
+				s += 8.0
 			}
 		}
 		if _, ok := e.megaSet[id]; ok {
-			s += 4
+			s += 4.0
 		}
 		if _, ok := e.carrierSet[id]; ok {
-			s += 2
+			s += 2.0
+		}
+		if vecRankBoost != nil {
+			if vb, ok := vecRankBoost[id]; ok {
+				s += vb * 20.0
+			}
 		}
 		scored[i] = idScore{id: id, score: s}
 	}
