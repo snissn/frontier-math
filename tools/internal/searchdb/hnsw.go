@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	hnswDefaultM              = 16
-	hnswDefaultM0             = 32
-	hnswDefaultEfConstruction = 80
+	hnswDefaultM              = 12
+	hnswDefaultM0             = 24
+	hnswDefaultEfConstruction = 48
 	hnswDefaultEfSearch       = 64
 	hnswDefaultBlockSize      = 256
 	hnswParallelGetWorkers    = 16

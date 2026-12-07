@@ -580,3 +580,57 @@ func TestHNSWConcurrentQueries(t *testing.T) {
 		t.Fatalf("concurrent query error: %v", err)
 	}
 }
+
+func TestDotInt8UnrolledCorrectness(t *testing.T) {
+	rng := rand.New(rand.NewSource(777))
+	for _, n := range []int{0, 1, 2, 7, 8, 9, 15, 16, 17, 63, 64, 255, 256} {
+		a := make([]int8, n)
+		b := make([]int8, n)
+		var want int32
+		for i := 0; i < n; i++ {
+			a[i] = int8(rng.Intn(255) - 127)
+			b[i] = int8(rng.Intn(255) - 127)
+			want += int32(a[i]) * int32(b[i])
+		}
+		if got := dotInt8(a, b); got != want {
+			t.Fatalf("dotInt8(len=%d) = %d, want %d", n, got, want)
+		}
+	}
+}
+
+func makeRandomInt8Corpus(n, dims int) ([]uint32, []int8) {
+	rng := rand.New(rand.NewSource(4242))
+	docIDs := make([]uint32, n)
+	vecs := make([]int8, n*dims)
+	raw := make([]float64, dims)
+	for i := 0; i < n; i++ {
+		docIDs[i] = uint32(i + 1)
+		for d := 0; d < dims; d++ {
+			raw[d] = rng.NormFloat64()
+		}
+		copy(vecs[i*dims:(i+1)*dims], normalizeToInt8(raw))
+	}
+	return docIDs, vecs
+}
+
+func BenchmarkBuildHNSW_4096x256(b *testing.B) {
+	docIDs, vecs := makeRandomInt8Corpus(4096, 256)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		g := buildHNSW(docIDs, vecs, 256)
+		if g.count != 4096 {
+			b.Fatalf("unexpected count: %d", g.count)
+		}
+	}
+}
+
+func BenchmarkBuildHNSW_32768x256(b *testing.B) {
+	docIDs, vecs := makeRandomInt8Corpus(32768, 256)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		g := buildHNSW(docIDs, vecs, 256)
+		if g.count != 32768 {
+			b.Fatalf("unexpected count: %d", g.count)
+		}
+	}
+}

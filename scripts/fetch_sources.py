@@ -41,23 +41,74 @@ def clone_source(src: dict, dest_root: pathlib.Path) -> dict | None:
     repo = src["repo"]
     branch = src.get("branch") or "main"
     target = dest_root / src["id"]
-    if target.exists():
-        subprocess.run(["rm", "-rf", str(target)], check=True)
     url = f"https://github.com/{repo}.git"
-    cmd = ["git", "clone", "--depth=1", "--single-branch", "--branch", branch, "--quiet", url, str(target)]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        # Retry without explicit branch (handles master/default branch)
-        cmd2 = ["git", "clone", "--depth=1", "--quiet", url, str(target)]
-        res2 = subprocess.run(cmd2, capture_output=True, text=True)
-        if res2.returncode != 0:
-            print(f"[fetch_sources] WARN: failed to clone {repo}: {res2.stderr.strip()}", file=sys.stderr)
-            return None
+
+    action = "cloned"
+    updated = False
+    if (target / ".git").exists():
+        # Incrementally update cached shallow clone in place.
+        set_url = subprocess.run(
+            ["git", "-C", str(target), "remote", "set-url", "origin", url],
+            capture_output=True,
+            text=True,
+        )
+        fetch_res = None
+        if set_url.returncode == 0:
+            fetch_res = subprocess.run(
+                ["git", "-C", str(target), "fetch", "--depth=1", "--quiet", "origin", branch],
+                capture_output=True,
+                text=True,
+            )
+            if fetch_res.returncode != 0:
+                fetch_res = subprocess.run(
+                    ["git", "-C", str(target), "fetch", "--depth=1", "--quiet", "origin", "HEAD"],
+                    capture_output=True,
+                    text=True,
+                )
+        if fetch_res is not None and fetch_res.returncode == 0:
+            reset_res = subprocess.run(
+                ["git", "-C", str(target), "reset", "--hard", "--quiet", "FETCH_HEAD"],
+                capture_output=True,
+                text=True,
+            )
+            clean_res = subprocess.run(
+                ["git", "-C", str(target), "clean", "-fdx", "--quiet"],
+                capture_output=True,
+                text=True,
+            )
+            if reset_res.returncode == 0 and clean_res.returncode == 0:
+                updated = True
+                action = "updated"
+            else:
+                print(
+                    f"[fetch_sources] WARN: incremental reset/clean failed for {repo}, re-cloning",
+                    file=sys.stderr,
+                )
+        else:
+            err_msg = fetch_res.stderr.strip() if fetch_res is not None else set_url.stderr.strip()
+            print(
+                f"[fetch_sources] WARN: incremental fetch failed for {repo} ({err_msg}), re-cloning",
+                file=sys.stderr,
+            )
+
+    if not updated:
+        if target.exists():
+            subprocess.run(["rm", "-rf", str(target)], check=True)
+        cmd = ["git", "clone", "--depth=1", "--single-branch", "--branch", branch, "--quiet", url, str(target)]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            # Retry without explicit branch (handles master/default branch)
+            cmd2 = ["git", "clone", "--depth=1", "--quiet", url, str(target)]
+            res2 = subprocess.run(cmd2, capture_output=True, text=True)
+            if res2.returncode != 0:
+                print(f"[fetch_sources] WARN: failed to clone {repo}: {res2.stderr.strip()}", file=sys.stderr)
+                return None
+
     sha = subprocess.check_output(["git", "-C", str(target), "rev-parse", "HEAD"], text=True).strip()
     resolved = dict(src)
     resolved["dir"] = str(target)
     resolved["commit_sha"] = sha
-    print(f"[fetch_sources] cloned {repo} @ {sha[:9]} ({src['lab']}, {src['mode']})", file=sys.stderr)
+    print(f"[fetch_sources] {action} {repo} @ {sha[:9]} ({src['lab']}, {src['mode']})", file=sys.stderr)
     return resolved
 
 
