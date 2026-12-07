@@ -107,58 +107,68 @@
   <main>
     <section class="search-band" aria-label="Search PaperLib declarations">
       <div class="rail search-band-inner">
-        <div class="scholar-head">
-          <div class="scholar-head-copy">
-            <h1 class="hero-title">Frontier AI Lab Formal Math</h1>
-            <p class="hero-sub">
-              Indexes <button id="open-sources-drawer-btn" class="inline-link-btn" type="button">113 public frontier math repos</button>
-              (Google DeepMind&rsquo;s 24k+ <code>formal-papers</code>, OpenAI, Anthropic &amp; GRH, Axiom CFSG, Alp&ouml;ge/Claude RH) &mdash; built in GitHub Actions by TreeDB into static object storage and lazily fetched in 128&nbsp;KiB blocks via OPFS as you search.
-            </p>
-          </div>
-          <div id="stat-tray" class="stat-tray" hidden aria-label="Corpus summary">
-            <button id="stat-btn-decls" class="stat-pill" type="button" title="Browse all indexed Lean 4 declarations">
-              <strong id="stat-decls" class="tabular">&mdash;</strong>
-              <span>decls</span>
-            </button>
-            <button id="stat-btn-files" class="stat-pill" type="button" title="Browse declarations across all Lean 4 files">
-              <strong id="stat-files" class="tabular">&mdash;</strong>
-              <span>files</span>
-            </button>
-            <button id="stat-btn-areas" class="stat-pill" type="button" title="Jump to the Mathematical Areas Atlas">
-              <strong id="stat-areas" class="tabular">&mdash;</strong>
-              <span>areas</span>
-            </button>
-            <button id="stat-btn-megas" class="stat-pill" type="button" hidden title="Filter to megatheorems">
-              <strong id="stat-megas" class="tabular">&mdash;</strong>
-              <span>megatheorems</span>
-            </button>
-            <span class="stat-commit-wrap">
-              <a id="stat-commit" class="link-action tabular" href="https://github.com/snissn/frontier-math" target="_blank" rel="noopener noreferrer">&mdash;</a>
-              <span class="stat-dot" aria-hidden="true">&middot;</span>
-              <a id="stat-release" class="link-action" href="https://github.com/snissn/frontier-math/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release</a>
-            </span>
-          </div>
-        </div>
+        <button id="intro-toggle" class="tactile-btn tactile-btn--secondary tactile-btn--sm intro-toggle" type="button" aria-expanded="false" aria-controls="intro-panel" hidden>
+          <span class="intro-toggle-copy">
+            <strong>About Frontier Math</strong>
+            <span class="intro-toggle-summary">Lean 4 index &middot; Agent Skill &amp; MCP</span>
+          </span>
+          <span class="intro-toggle-caret" aria-hidden="true">&#9662;</span>
+        </button>
 
-        <!-- Full-Width Agent Skill & MCP Hero Card (above Search) -->
-        <div id="agent-hero-band" class="agent-hero-band" aria-label="Use Frontier Math TreeDB with AI agents">
-          <div class="tactile-card agent-hero-card">
-            <div class="agent-hero-copy">
-              <div class="agent-hero-top">
-                <span class="badge badge--lab">AGENT SKILL &amp; MCP</span>
-                <span class="agent-hero-meta">Zero-server TreeDB object-store index &middot; 128 KiB HTTP Range blocks</span>
-              </div>
-              <h2 class="agent-hero-title">Plug this 3.79M-theorem math index into your AI agent</h2>
-              <p class="agent-hero-sub">Give Claude Code, Codex, Cursor, or Antigravity direct search over all DeepMind, OpenAI, Anthropic &amp; Axiom Lean 4 proofs, authors, and corrections via <code>SKILL.md</code> or the static TreeDB release pack.</p>
+        <div id="intro-panel" class="intro-panel">
+          <div class="scholar-head">
+            <div class="scholar-head-copy">
+              <h1 class="hero-title">Frontier AI Lab Formal Math</h1>
+              <p class="hero-sub">
+                Indexes <button id="open-sources-drawer-btn" class="inline-link-btn" type="button">113 public frontier math repos</button>
+                (Google DeepMind&rsquo;s 24k+ <code>formal-papers</code>, OpenAI, Anthropic &amp; GRH, Axiom CFSG, Alp&ouml;ge/Claude RH) &mdash; built in GitHub Actions by TreeDB into static object storage and lazily fetched in 128&nbsp;KiB blocks via OPFS as you search.
+              </p>
             </div>
-            <div class="agent-cta-dropdown" id="agent-cta-dropdown">
-              <button id="agent-cta-trigger" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button" aria-haspopup="menu" aria-expanded="false">
-                Use with AI Agents &#9662;
+            <div id="stat-tray" class="stat-tray" hidden aria-label="Corpus summary">
+              <button id="stat-btn-decls" class="stat-pill" type="button" title="Browse all indexed Lean 4 declarations">
+                <strong id="stat-decls" class="tabular">&mdash;</strong>
+                <span>decls</span>
               </button>
-              <div class="agent-cta-menu" id="agent-cta-menu" role="menu">
-                <button id="copy-skill-btn" class="agent-cta-item" type="button" role="menuitem">Copy Agent Skill Prompt</button>
-                <button id="copy-mcp-btn" class="agent-cta-item" type="button" role="menuitem">Copy CLI / Pack Snippet</button>
-                <a class="agent-cta-item" href="./SKILL.md" target="_blank" rel="noopener noreferrer" role="menuitem">View SKILL.md &#8599;</a>
+              <button id="stat-btn-files" class="stat-pill" type="button" title="Browse declarations across all Lean 4 files">
+                <strong id="stat-files" class="tabular">&mdash;</strong>
+                <span>files</span>
+              </button>
+              <button id="stat-btn-areas" class="stat-pill" type="button" title="Jump to the Mathematical Areas Atlas">
+                <strong id="stat-areas" class="tabular">&mdash;</strong>
+                <span>areas</span>
+              </button>
+              <button id="stat-btn-megas" class="stat-pill" type="button" hidden title="Filter to megatheorems">
+                <strong id="stat-megas" class="tabular">&mdash;</strong>
+                <span>megatheorems</span>
+              </button>
+              <span class="stat-commit-wrap">
+                <a id="stat-commit" class="link-action tabular" href="https://github.com/snissn/frontier-math" target="_blank" rel="noopener noreferrer">&mdash;</a>
+                <span class="stat-dot" aria-hidden="true">&middot;</span>
+                <a id="stat-release" class="link-action" href="https://github.com/snissn/frontier-math/releases/tag/treedb-index-latest" target="_blank" rel="noopener noreferrer">Release</a>
+              </span>
+            </div>
+          </div>
+
+          <!-- Full-Width Agent Skill & MCP Hero Card (above Search) -->
+          <div id="agent-hero-band" class="agent-hero-band" aria-label="Use Frontier Math TreeDB with AI agents">
+            <div class="tactile-card agent-hero-card">
+              <div class="agent-hero-copy">
+                <div class="agent-hero-top">
+                  <span class="badge badge--lab">AGENT SKILL &amp; MCP</span>
+                  <span class="agent-hero-meta">Zero-server TreeDB object-store index &middot; 128 KiB HTTP Range blocks</span>
+                </div>
+                <h2 class="agent-hero-title">Plug this 3.79M-theorem math index into your AI agent</h2>
+                <p class="agent-hero-sub">Give Claude Code, Codex, Cursor, or Antigravity direct search over all DeepMind, OpenAI, Anthropic &amp; Axiom Lean 4 proofs, authors, and corrections via <code>SKILL.md</code> or the static TreeDB release pack.</p>
+              </div>
+              <div class="agent-cta-dropdown" id="agent-cta-dropdown">
+                <button id="agent-cta-trigger" class="tactile-btn tactile-btn--primary tactile-btn--sm" type="button" aria-haspopup="menu" aria-expanded="false">
+                  Use with AI Agents &#9662;
+                </button>
+                <div class="agent-cta-menu" id="agent-cta-menu" role="menu">
+                  <button id="copy-skill-btn" class="agent-cta-item" type="button" role="menuitem">Copy Agent Skill Prompt</button>
+                  <button id="copy-mcp-btn" class="agent-cta-item" type="button" role="menuitem">Copy CLI / Pack Snippet</button>
+                  <a class="agent-cta-item" href="./SKILL.md" target="_blank" rel="noopener noreferrer" role="menuitem">View SKILL.md &#8599;</a>
+                </div>
               </div>
             </div>
           </div>

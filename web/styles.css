@@ -2659,6 +2659,39 @@ a {
   min-width: 0;
 }
 
+.intro-toggle {
+  width: 100%;
+  min-height: 2.75rem;
+  justify-content: space-between;
+  text-align: left;
+}
+
+.intro-toggle-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.6rem;
+  white-space: normal;
+}
+
+.intro-toggle-summary {
+  color: var(--text-muted);
+  font-size: 0.9em;
+}
+
+.intro-toggle-caret {
+  flex-shrink: 0;
+}
+
+.intro-toggle[aria-expanded="true"] .intro-toggle-caret {
+  transform: rotate(180deg);
+}
+
+.intro-panel {
+  display: grid;
+  gap: inherit;
+}
+
 .hero-title {
   font-size: 1.25rem;
   line-height: 1.2;
@@ -3932,25 +3965,9 @@ html, body {
   display: none !important;
 }
 
-/* Compact header band on Paper & Proof rooms so title + Blueprint DAG sit above the fold */
-body.is-fullpage-room #agent-hero-band {
-  display: none !important;
-}
-
+/* Compact header band on Paper & Proof rooms */
 body.is-fullpage-room .search-band {
   padding: 0.75rem 0 0.7rem;
-}
-
-body.is-fullpage-room .scholar-head {
-  margin-bottom: 0.5rem;
-}
-
-body.is-fullpage-room .hero-title {
-  font-size: 1.25rem;
-}
-
-body.is-fullpage-room .hero-sub {
-  display: none;
 }
 
 body.is-fullpage-room .example-row {
