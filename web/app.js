@@ -1160,8 +1160,8 @@
       else url.searchParams.delete("area");
       if (state.subarea) url.searchParams.set("subarea", state.subarea);
       else url.searchParams.delete("subarea");
-      if (state.dirTab === "areas") url.searchParams.delete("tab");
-      else url.searchParams.set("tab", state.dirTab);
+      if (isAtlasLandingMode() && state.dirTab !== "areas") url.searchParams.set("tab", state.dirTab);
+      else url.searchParams.delete("tab");
       window.history.replaceState(null, "", url.toString());
     } catch (_) {
       // Ignore history errors in restricted origins.
@@ -4813,11 +4813,12 @@
   if (initialRepo) state.repo = initialRepo;
   if (initialAuthor) state.authorNorm = initialAuthor.toLowerCase().trim();
   if (initialCorrections) state.correctionsOnly = true;
-  if (initialTab && ["areas", "repos", "authors"].includes(initialTab)) state.dirTab = initialTab;
-
   if (initialArea) {
     state.area = initialArea;
     state.subarea = initialSubarea;
+  }
+  if (isAtlasLandingMode() && (initialTab === "repos" || initialTab === "authors")) {
+    state.dirTab = initialTab;
   }
 
   // Proactively check for a newer deployed manifest when a long-lived tab returns to foreground.
