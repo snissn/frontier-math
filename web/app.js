@@ -1161,7 +1161,7 @@
       if (state.subarea) url.searchParams.set("subarea", state.subarea);
       else url.searchParams.delete("subarea");
       if (state.dirTab === "areas") url.searchParams.delete("tab");
-      else if (url.searchParams.has("tab")) url.searchParams.set("tab", state.dirTab);
+      else url.searchParams.set("tab", state.dirTab);
       window.history.replaceState(null, "", url.toString());
     } catch (_) {
       // Ignore history errors in restricted origins.
