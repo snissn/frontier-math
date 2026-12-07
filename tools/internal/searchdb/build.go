@@ -66,13 +66,90 @@ const (
 	maxFeaturedCandidatesPerArea = 4
 	maxGraphNodesPerPaper        = 64
 	maxGraphEdgesPerPaper        = 200
+	maxGraphDeclsPerPaper        = 250
+	maxGraphRefsPerDecl          = 48
 	maxMainFileTheorems          = 24
 	maxMainTheoremsPerPaper      = 3
 )
 
+// graphSymInterner interns declaration names and body-ref identifiers to compact
+// pointer-free uint32 IDs during BuildIndex so paperAccum.graphDecls never
+// retains millions of Go strings in RAM simultaneously.
+type graphSymInterner struct {
+	symToID map[string]uint32
+	nextID  uint32
+}
+
+func newGraphSymInterner() *graphSymInterner {
+	return &graphSymInterner{
+		symToID: make(map[string]uint32, 16384),
+	}
+}
+
+func (g *graphSymInterner) intern(s string) uint32 {
+	if s == "" {
+		return 0
+	}
+	if id, ok := g.symToID[s]; ok {
+		return id
+	}
+	g.nextID++
+	id := g.nextID
+	// Clone so the intern table never pins a full source file buffer.
+	g.symToID[strings.Clone(s)] = id
+	return id
+}
+
 type paperGraphDecl struct {
-	node     ProofGraphNode
-	bodyRefs []string
+	node        ProofGraphNode
+	nameID      uint32
+	shortID     uint32
+	qualRefIDs  []uint32
+	shortRefIDs []uint32
+}
+
+func graphDeclPriority(n ProofGraphNode) int {
+	if n.Mega || n.Kind == "megatheorem" {
+		return 3
+	}
+	if isMainTheoremFile(n.File) {
+		if isTheoremKind(n.Kind, n.Mega) {
+			return 3
+		}
+		return 2
+	}
+	if isTheoremKind(n.Kind, n.Mega) {
+		return 1
+	}
+	return 0
+}
+
+func (p *paperAccum) addGraphDecl(gd paperGraphDecl) {
+	if len(p.graphDecls) < maxGraphDeclsPerPaper {
+		p.graphDecls = append(p.graphDecls, gd)
+		return
+	}
+	inPrio := graphDeclPriority(gd.node)
+	if inPrio == 0 {
+		return
+	}
+	// Replace an earlier lower-priority slot (preferring non-theorem defs first)
+	// so Main.lean / Mega / theorem / lemma decls are never evicted.
+	victimIdx := -1
+	victimPrio := inPrio
+	for i := range p.graphDecls {
+		prio := graphDeclPriority(p.graphDecls[i].node)
+		if prio < victimPrio {
+			victimIdx = i
+			victimPrio = prio
+			if prio == 0 {
+				break
+			}
+		}
+	}
+	if victimIdx >= 0 {
+		p.graphDecls[victimIdx] = gd
+	}
 }
 
 type paperAccum struct {
@@ -657,6 +734,8 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 
 	// Stream-parse files in bounded chunks to keep peak RAM low even on 85k+ files.
 	const chunkSize = 256
+	totalFiles := len(tasks)
+	symInterner := newGraphSymInterner()
 	buildStart := time.Now()
 	for chunkStart := 0; chunkStart < len(tasks); chunkStart += chunkSize {
 		chunkEnd := min(chunkStart+chunkSize, len(tasks))
@@ -712,7 +791,8 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		close(jobs)
 		wg.Wait()
 
-		for _, r := range results {
+		for ri := range results {
+			r := results[ri]
 			if r.err != nil {
 				_ = batch.Close()
 				return nil, fmt.Errorf("parse %s: %w", r.relPath, r.err)
@@ -867,6 +947,8 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 				if len(effRefs) > 0 {
 					var seenPaperIDs [leanparse.MaxRefsPerDecl]string
 					seenCount := 0
+					var graphDeclInit bool
+					var graphDecl paperGraphDecl
 					for _, ref := range effRefs {
 						pid := PaperID(ref)
 						if pid == "" {
@@ -928,21 +1010,44 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 						} else if rec.Mega && len(pa.extraMegas) < maxDeclsPerPaper {
 							pa.extraMegas = append(pa.extraMegas, nextID)
 						}
-						if len(pa.graphDecls) < maxDeclsPerPaper {
-							pa.graphDecls = append(pa.graphDecls, paperGraphDecl{
+						if !graphDeclInit {
+							graphDeclInit = true
+							var shortID uint32
+							if len(rec.Short) >= 3 {
+								shortID = symInterner.intern(rec.Short)
+							}
+							var qualRefIDs, shortRefIDs []uint32
+							if len(d.BodyRefs) > 0 {
+								limit := len(d.BodyRefs)
+								if limit > maxGraphRefsPerDecl {
+									limit = maxGraphRefsPerDecl
+								}
+								for _, bref := range d.BodyRefs[:limit] {
+									if strings.IndexByte(bref, '.') >= 0 {
+										qualRefIDs = append(qualRefIDs, symInterner.intern(bref))
+									} else if len(bref) >= 3 {
+										shortRefIDs = append(shortRefIDs, symInterner.intern(bref))
+									}
+								}
+							}
+							graphDecl = paperGraphDecl{
 								node: ProofGraphNode{
 									ID:     rec.ID,
-									Name:   rec.Name,
-									Short:  rec.Short,
+									Name:   strings.Clone(rec.Name),
+									Short:  strings.Clone(rec.Short),
 									Kind:   rec.Kind,
 									Mega:   rec.Mega,
 									Line:   rec.Line,
 									Module: rec.Module,
 									File:   rec.File,
 								},
-								bodyRefs: d.BodyRefs,
-							})
+								nameID:      symInterner.intern(rec.Name),
+								shortID:     shortID,
+								qualRefIDs:  qualRefIDs,
+								shortRefIDs: shortRefIDs,
+							}
 						}
+						pa.addGraphDecl(graphDecl)
 
 						if rec.Area != "" {
 							pa.areaCounts[rec.Area]++
@@ -1027,6 +1132,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			for a := range fileAreas {
 				areaFiles[a]++
 			}
+			results[ri].decls = nil
 		}
 
 		if chunkEnd%5000 < chunkSize || chunkEnd == len(tasks) {
@@ -1036,6 +1142,13 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			}
 		}
 	}
+	// Release symbol interner and parsing-only structures immediately after the
+	// Lean file loop; buildPaperProofGraph resolves edges using uint32 IDs only.
+	symInterner = nil
+	tasks = nil
+	eraPapersBySrc = nil
+	ann = nil
+	modRefsWritten = nil
 
 	// Ingest non-Lean manuscripts & project READMEs (OpenAI CONTENTS.md, Anthropic, Axiom, DeepMind era papers).
 	for _, et := range extraDecls {
@@ -1154,6 +1267,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			tokPostings[tok] = append(tokPostings[tok], nextID)
 		}
 	}
+	extraDecls = nil
 	if err := flushDeclBlock(); err != nil {
 		_ = batch.Close()
 		return nil, err
@@ -1190,6 +1304,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		_ = batch.Close()
 		return nil, fmt.Errorf("write tok postings: %w", err)
 	}
+	tokPostings = nil
 	if err := writePostingMap(KeyLab, labPostings); err != nil {
 		_ = batch.Close()
 		return nil, fmt.Errorf("write lab postings: %w", err)
@@ -1198,6 +1313,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		_ = batch.Close()
 		return nil, fmt.Errorf("write repo postings: %w", err)
 	}
+	repoPostings = nil
 	if len(correctionPostings) > 0 {
 		if err := batch.Set(KeyCorrectionAll, EncodePostings(correctionPostings)); err != nil {
 			_ = batch.Close()
@@ -1213,6 +1329,11 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		_ = batch.Close()
 		return nil, fmt.Errorf("write subarea postings: %w", err)
 	}
+	subareaDeclCounts := make(map[string]int, len(subareaPostings))
+	for sk, ids := range subareaPostings {
+		subareaDeclCounts[sk] = len(ids)
+	}
+	subareaPostings = nil
 	if err := writePostingMap(KeyKind, kindPostings); err != nil {
 		_ = batch.Close()
 		return nil, fmt.Errorf("write kind postings: %w", err)
@@ -1221,6 +1342,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		_ = batch.Close()
 		return nil, fmt.Errorf("write mod postings: %w", err)
 	}
+	modPostings = nil
 	if len(megaPostings) > 0 {
 		if err := batch.Set(KeyMegaAll, EncodePostings(megaPostings)); err != nil {
 			_ = batch.Close()
@@ -1257,12 +1379,28 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		}
 	}
 
-	// Write area_papers:<Area> (top 150 per area).
+	// Capture facet counts and area names needed for atlas/manifest before
+	// releasing all posting maps and reclaiming heap before paper/author serialization.
 	areaNames := make([]string, 0, len(areaPostings))
 	for a := range areaPostings {
 		areaNames = append(areaNames, a)
 	}
 	sort.Strings(areaNames)
+	manifestAreas := sortedFacets(areaPostings)
+	manifestLabs := sortedFacets(labPostings)
+	manifestKinds := sortedFacets(kindPostings)
+	megaCount := len(megaPostings)
+	correctionCount := len(correctionPostings)
+
+	areaPostings = nil
+	labPostings = nil
+	kindPostings = nil
+	megaPostings = nil
+	carrierPostings = nil
+	correctionPostings = nil
+	runtime.GC()
+
+	// Write area_papers:<Area> (top 150 per area).
 	for _, area := range areaNames {
 		aps := areaPaperStats[area]
 		if len(aps) == 0 {
@@ -1342,8 +1480,12 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			_ = batch.Close()
 			return nil, fmt.Errorf("write paper_decls %s: %w", pid, err)
 		}
+		pa.decls = nil
+		pa.extraMegas = nil
 		inBatch++
-		if graph := buildPaperProofGraph(pa.graphDecls, pa.totalDecls); graph != nil && len(graph.Edges) > 0 {
+		graph := buildPaperProofGraph(pa.graphDecls, pa.totalDecls)
+		pa.graphDecls = nil
+		if graph != nil && len(graph.Edges) > 0 {
 			graphBytes, err := json.Marshal(graph)
 			if err != nil {
 				_ = batch.Close()
@@ -1401,8 +1543,8 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 
 	// Build meta:atlas with area summaries, top 40 subareas per area, and up to
 	// 12 diverse featured megatheorems.
-	areas := sortedFacets(areaPostings)
-	kinds := sortedFacets(kindPostings)
+	areas := manifestAreas
+	kinds := manifestKinds
 
 	atlasAreas := make([]AreaAtlasEntry, 0, len(areas))
 	for _, af := range areas {
@@ -1412,7 +1554,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			sk := af.Name + "/" + sub
 			subs = append(subs, SubareaSummary{
 				Name:         sub,
-				Decls:        len(subareaPostings[sk]),
+				Decls:        subareaDeclCounts[sk],
 				Megatheorems: subareaMegaCount[sk],
 				Papers:       len(subareaPaperSets[sk]),
 			})
@@ -1502,13 +1644,13 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		SchemaVersion:    SchemaVersion,
 		CommitSHA:        opts.CommitSHA,
 		BuiltAt:          time.Now().UTC().Format(time.RFC3339),
-		TotalFiles:       len(tasks),
+		TotalFiles:       totalFiles,
 		TotalDecls:       int(nextID),
-		MegatheoremCount: len(megaPostings),
+		MegatheoremCount: megaCount,
 		AnnotatedCount:   annotatedCount,
-		CorrectionCount:  len(correctionPostings),
+		CorrectionCount:  correctionCount,
 		AuthorCount:      len(authorDirectory),
-		Labs:             sortedFacets(labPostings),
+		Labs:             manifestLabs,
 		Repos:            repoSummaries,
 		Areas:            areas,
 		Kinds:            kinds,
@@ -1558,20 +1700,20 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 		return nil
 	}
 
-	byFull := make(map[string][]int, len(decls))
-	byShort := make(map[string][]int, len(decls))
+	byFull := make(map[uint32][]int, len(decls))
+	byShort := make(map[uint32][]int, len(decls))
 	nodeByID := make(map[uint32]ProofGraphNode, len(decls))
 	for i, d := range decls {
 		nodeByID[d.node.ID] = d.node
-		if d.node.Name != "" {
-			byFull[d.node.Name] = append(byFull[d.node.Name], i)
+		if d.nameID != 0 {
+			byFull[d.nameID] = append(byFull[d.nameID], i)
 		}
-		if len(d.node.Short) >= 3 {
-			byShort[d.node.Short] = append(byShort[d.node.Short], i)
+		if d.shortID != 0 {
+			byShort[d.shortID] = append(byShort[d.shortID], i)
 		}
 	}
 
-	pickCandidate := func(cands []int, to ProofGraphNode) (uint32, bool) {
+	pickCandidate := func(cands []int, to ProofGraphNode) (int, bool) {
 		bestIdx := -1
 		bestSameMod := false
 		for _, ci := range cands {
@@ -1608,56 +1750,54 @@ func buildPaperProofGraph(decls []paperGraphDecl, totalDecls int) *PaperProofGra
 			}
 		}
 		if bestIdx < 0 {
-			return 0, false
+			return -1, false
 		}
-		return decls[bestIdx].node.ID, true
+		return bestIdx, true
 	}
 
 	var edges []ProofGraphEdge
 	for _, to := range decls {
-		if len(to.bodyRefs) == 0 {
+		if len(to.qualRefIDs) == 0 && len(to.shortRefIDs) == 0 {
 			continue
 		}
 		seenFrom := make(map[uint32]struct{}, 8)
-		var qualifiedShortMatched map[string]struct{}
+		var qualifiedShortMatched map[uint32]struct{}
 
 		// Pass 1: resolve qualified (dotted) references first.
-		for _, ref := range to.bodyRefs {
-			dot := strings.LastIndexByte(ref, '.')
-			if dot < 0 {
-				continue
-			}
-			cands := byFull[ref]
+		for _, refID := range to.qualRefIDs {
+			cands := byFull[refID]
 			if len(cands) == 0 {
 				continue
 			}
-			if fromID, ok := pickCandidate(cands, to.node); ok {
+			if ci, ok := pickCandidate(cands, to.node); ok {
+				from := decls[ci]
+				fromID := from.node.ID
 				if _, dup := seenFrom[fromID]; !dup {
 					seenFrom[fromID] = struct{}{}
 					edges = append(edges, ProofGraphEdge{From: fromID, To: to.node.ID})
 				}
-				if qualifiedShortMatched == nil {
-					qualifiedShortMatched = make(map[string]struct{}, 4)
+				if from.shortID != 0 {
+					if qualifiedShortMatched == nil {
+						qualifiedShortMatched = make(map[uint32]struct{}, 4)
+					}
+					qualifiedShortMatched[from.shortID] = struct{}{}
 				}
-				qualifiedShortMatched[ref[dot+1:]] = struct{}{}
 			}
 		}
 
 		// Pass 2: resolve unqualified short-name references.
-		for _, ref := range to.bodyRefs {
-			if strings.ContainsRune(ref, '.') {
-				continue
-			}
+		for _, refID := range to.shortRefIDs {
 			if qualifiedShortMatched != nil {
-				if _, already := qualifiedShortMatched[ref]; already {
+				if _, already := qualifiedShortMatched[refID]; already {
 					continue
 				}
 			}
-			cands := byShort[ref]
+			cands := byShort[refID]
 			if len(cands) == 0 {
 				continue
 			}
-			if fromID, ok := pickCandidate(cands, to.node); ok {
+			if ci, ok := pickCandidate(cands, to.node); ok {
+				fromID := decls[ci].node.ID
 				if _, dup := seenFrom[fromID]; !dup {
 					seenFrom[fromID] = struct{}{}
 					edges = append(edges, ProofGraphEdge{From: fromID, To: to.node.ID})
