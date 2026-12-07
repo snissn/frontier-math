@@ -220,3 +220,69 @@ def trailing_ignored : Nat := leaked_after_end
 		t.Fatalf("BodyRefs leaked into JSON: %s", string(encoded))
 	}
 }
+
+func TestParseFileSelect_PreservesDeclLineBoundaries(t *testing.T) {
+	src := `module
+namespace PaperLib.SelectTest
+
+lemma first_kept (n : Nat) : n = n := by
+  have h := alpha_ref n
+  exact h
+
+lemma middle_dropped (n : Nat) : n = n := by
+  have h := leaked_from_dropped n
+  exact h
+
+theorem last_kept (n : Nat) : n = n := by
+  have h := first_kept n
+  exact h
+
+end PaperLib.SelectTest
+`
+	tmp := t.TempDir()
+	absPath := filepath.Join(tmp, "SelectTest.lean")
+	if err := os.WriteFile(absPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenBeforeSelect int
+	kept, err := ParseFileSelect(absPath, "PaperLib/SelectTest.lean", nil, nil, func(decls []Decl) []Decl {
+		seenBeforeSelect = len(decls)
+		// BodyRefs must not be populated yet before selectFn runs.
+		for _, d := range decls {
+			if len(d.BodyRefs) != 0 {
+				t.Errorf("expected BodyRefs to be empty before selectFn for %s, got %v", d.Short, d.BodyRefs)
+			}
+		}
+		// Keep only first_kept and last_kept, discarding middle_dropped.
+		var out []Decl
+		for _, d := range decls {
+			if d.Short == "first_kept" || d.Short == "last_kept" {
+				out = append(out, d)
+			}
+		}
+		return out
+	})
+	if err != nil {
+		t.Fatalf("ParseFileSelect: %v", err)
+	}
+	if seenBeforeSelect != 3 {
+		t.Fatalf("expected 3 decls passed to selectFn, got %d", seenBeforeSelect)
+	}
+	if len(kept) != 2 {
+		t.Fatalf("expected 2 kept decls, got %d: %+v", len(kept), kept)
+	}
+
+	// first_kept must extract alpha_ref and MUST NOT leak leaked_from_dropped from middle_dropped.
+	if !slices.Contains(kept[0].BodyRefs, "alpha_ref") {
+		t.Fatalf("first_kept missing alpha_ref: %v", kept[0].BodyRefs)
+	}
+	if slices.Contains(kept[0].BodyRefs, "leaked_from_dropped") {
+		t.Fatalf("first_kept leaked ref from discarded middle_dropped: %v", kept[0].BodyRefs)
+	}
+
+	// last_kept must extract first_kept.
+	if !slices.Contains(kept[1].BodyRefs, "first_kept") {
+		t.Fatalf("last_kept missing first_kept: %v", kept[1].BodyRefs)
+	}
+}

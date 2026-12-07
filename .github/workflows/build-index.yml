@@ -60,6 +60,8 @@ jobs:
 
       - name: Build unified TreeDB index
         working-directory: tools
+        env:
+          GOMEMLIMIT: 11GiB
         run: |
           go build -trimpath -o /tmp/treedb-index ./treedb-index
           mkdir -p /tmp/dist/data /tmp/dist/wasm /tmp/treedb_work
