@@ -1066,7 +1066,7 @@
       dom.introToggle.hidden = isLanding;
       setIntroExpanded(isLanding);
       if (isLanding && toggleHadFocus) {
-        dom.wsNavAreas.focus({ preventScroll: true });
+        dom.brandReset.focus();
       }
     }
   }
