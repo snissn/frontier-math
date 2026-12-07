@@ -57,7 +57,8 @@
     wsNavRepos: $("ws-nav-repos"),
     wsNavCorrections: $("ws-nav-corrections"),
     wsNavSearch: $("ws-nav-search"),
-    agentHeroBand: $("agent-hero-band"),
+    introToggle: $("intro-toggle"),
+    introPanel: $("intro-panel"),
     facetRail: $("facet-rail"),
     resetFiltersBtn: $("reset-filters-btn"),
     sortSelect: $("sort-select"),
@@ -1008,14 +1009,31 @@
     return Boolean(state.area) && !state.query && !state.lab && !state.repo && !state.kind && !state.megaOnly && !state.carriersOnly && !state.correctionsOnly && !state.authorNorm && !state.paperId && !state.declId && !state.activeDecl;
   }
 
+  let introPage = "";
+
+  function setIntroExpanded(expanded) {
+    if (!expanded && dom.introPanel.contains(document.activeElement)) {
+      dom.introToggle.focus({ preventScroll: true });
+    }
+    dom.introPanel.hidden = !expanded;
+    dom.introToggle.setAttribute("aria-expanded", String(expanded));
+  }
+
+  dom.introToggle.addEventListener("click", () => setIntroExpanded(dom.introPanel.hidden));
+
   function syncWorkspaceNavActive() {
     let activeKey = "";
-    if (state.declId > 0 || state.activeDecl || state.paperId) {
-      activeKey = "";
+    let detailPage = "";
+    if (state.declId > 0 || state.activeDecl) {
+      detailPage = `decl:${state.declId || state.activeDecl?.name}`;
+    } else if (state.paperId) {
+      detailPage = `paper:${state.paperId}`;
     } else if (state.authorNorm) {
       activeKey = "authors";
+      detailPage = `author:${state.authorNorm}`;
     } else if (state.area && isAreaRoomMode()) {
       activeKey = "areas";
+      detailPage = `area:${state.area}/${state.subarea}`;
     } else if (isAtlasLandingMode()) {
       if (state.dirTab === "repos") activeKey = "repos";
       else if (state.dirTab === "authors") activeKey = "authors";
@@ -1039,6 +1057,18 @@
       if (isActive) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
     }
+
+    const page = detailPage || activeKey;
+    if (page !== introPage) {
+      introPage = page;
+      const isLanding = page === "areas";
+      const toggleHadFocus = document.activeElement === dom.introToggle;
+      dom.introToggle.hidden = isLanding;
+      setIntroExpanded(isLanding);
+      if (isLanding && toggleHadFocus) {
+        dom.brandReset.focus();
+      }
+    }
   }
 
   function applyFullPageLayout(isFullPage) {
@@ -1048,9 +1078,6 @@
     if (dom.facetRail) {
       dom.facetRail.hidden = Boolean(isFullPage);
       if (isFullPage) dom.facetRail.classList.remove("is-open");
-    }
-    if (dom.agentHeroBand) {
-      dom.agentHeroBand.hidden = Boolean(isFullPage);
     }
     document.body.classList.toggle("is-fullpage-room", Boolean(isFullPage));
   }
@@ -1133,6 +1160,8 @@
       else url.searchParams.delete("area");
       if (state.subarea) url.searchParams.set("subarea", state.subarea);
       else url.searchParams.delete("subarea");
+      if (isAtlasLandingMode() && state.dirTab !== "areas") url.searchParams.set("tab", state.dirTab);
+      else url.searchParams.delete("tab");
       window.history.replaceState(null, "", url.toString());
     } catch (_) {
       // Ignore history errors in restricted origins.
@@ -3738,6 +3767,7 @@
   dom.brandReset.addEventListener("click", e => {
     e.preventDefault();
     resetAllFiltersAndSearch();
+    switchDirectoryTab("areas");
   });
 
   dom.miniOpfsInspectBtn.addEventListener("click", () => {
@@ -4152,6 +4182,7 @@
       return;
     }
     state.dirTab = tab || "areas";
+    syncUrlQuery();
     const tabs = [
       [dom.dirTabAreas, "areas"],
       [dom.dirTabRepos, "repos"],
@@ -4226,7 +4257,6 @@
       updateClearButton();
       state.correctionsOnly = false;
       state.forceFeed = false;
-      syncUrlQuery();
       updateWorkspaceView();
       renderAtlasView();
       switchDirectoryTab(section || "areas");
@@ -4783,11 +4813,12 @@
   if (initialRepo) state.repo = initialRepo;
   if (initialAuthor) state.authorNorm = initialAuthor.toLowerCase().trim();
   if (initialCorrections) state.correctionsOnly = true;
-  if (initialTab && ["areas", "repos", "authors"].includes(initialTab)) state.dirTab = initialTab;
-
   if (initialArea) {
     state.area = initialArea;
     state.subarea = initialSubarea;
+  }
+  if (isAtlasLandingMode() && (initialTab === "repos" || initialTab === "authors")) {
+    state.dirTab = initialTab;
   }
 
   // Proactively check for a newer deployed manifest when a long-lived tab returns to foreground.
@@ -4823,5 +4854,6 @@
     }
   });
 
+  syncWorkspaceNavActive();
   hydrateAndBoot({ force: false });
 })();
