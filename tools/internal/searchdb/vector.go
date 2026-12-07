@@ -35,7 +35,7 @@ type VectorMeta struct {
 	ChunkSize int    `json:"chunk_size"`
 	Chunks    int    `json:"chunks"`
 
-	hnsw *hnswState // lazy-loaded HNSW metadata, upper graph, and block/chunk caches
+	hnsw *hnswState // lazy-loaded HNSW metadata, upper graph, and layer-0 block cache
 }
 
 type vecDocChunk struct {
@@ -199,9 +199,9 @@ func (e *Engine) embedQuery(terms []string, dims int) ([]int8, bool) {
 }
 
 // vectorSearch returns the top-K docIDs by cosine similarity against qvec,
-// optionally restricted to allowedSet (nil means unrestricted). Uses HNSW SQ4
-// + exact int8 rerank when vec:hnsw:meta is present, and falls back cleanly to
-// full vec:chunk:* scanning on older packs.
+// optionally restricted to allowedSet (nil means unrestricted). Uses HNSW inline
+// SQ4 scoring when vec:hnsw:meta is present (zero vec:chunk:* reads), and falls
+// back cleanly to full vec:chunk:* scanning on older packs.
 func (e *Engine) vectorSearch(terms []string, allowedSet map[uint32]struct{}, topK int) ([]vecScore, error) {
 	vmeta, err := e.ensureVecMeta()
 	if err != nil || vmeta == nil {

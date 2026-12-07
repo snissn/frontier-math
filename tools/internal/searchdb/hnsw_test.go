@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -314,13 +315,20 @@ func TestHNSWRoundTripRecallAndSublinearBlocks(t *testing.T) {
 	for _, n := range counted.hnswBlkGets {
 		coldBlkGetsTotal += n
 	}
+	coldVecChunkGets := 0
+	for _, n := range counted.vecChunkGets {
+		coldVecChunkGets += n
+	}
 	counted.mu.Unlock()
-	t.Logf("cold query visited %d / %d HNSW blocks (%d Get calls)", coldBlocksVisited, totalBlocks, coldBlkGetsTotal)
+	t.Logf("cold query visited %d / %d HNSW blocks (%d Get calls), vec:chunk:* reads = %d", coldBlocksVisited, totalBlocks, coldBlkGetsTotal, coldVecChunkGets)
 	if coldBlocksVisited == 0 || coldBlocksVisited >= totalBlocks {
 		t.Fatalf("expected sublinear block visits: visited %d of %d total blocks", coldBlocksVisited, totalBlocks)
 	}
+	if coldVecChunkGets != 0 {
+		t.Fatalf("expected 0 vec:chunk:* reads during cold HNSW search, got %d", coldVecChunkGets)
+	}
 
-	// 2. Verify repeat query uses cached blocks (0 additional block Get calls).
+	// 2. Verify repeat query uses cached blocks (0 additional block Get calls, 0 vec:chunk:* reads).
 	_, err = eng.vectorSearch([]string{"cluster11"}, nil, topK)
 	if err != nil {
 		t.Fatalf("repeat vectorSearch(cluster11): %v", err)
@@ -330,12 +338,20 @@ func TestHNSWRoundTripRecallAndSublinearBlocks(t *testing.T) {
 	for _, n := range counted.hnswBlkGets {
 		afterRepeatGets += n
 	}
+	afterRepeatVecChunks := 0
+	for _, n := range counted.vecChunkGets {
+		afterRepeatVecChunks += n
+	}
 	counted.mu.Unlock()
 	if afterRepeatGets != coldBlkGetsTotal {
 		t.Fatalf("repeat query fetched extra blocks: before=%d after=%d", coldBlkGetsTotal, afterRepeatGets)
 	}
+	if afterRepeatVecChunks != 0 {
+		t.Fatalf("expected 0 vec:chunk:* reads after repeat HNSW search, got %d", afterRepeatVecChunks)
+	}
 
-	// 3. Measure recall@10 across 24 queries (12 cluster centroids + 12 perturbed queries).
+	// 3. Measure recall@10 across 24 queries (12 cluster centroids + 12 perturbed queries)
+	// against exact int8 ground truth, asserting 0 vec:chunk:* reads during all HNSW searches.
 	emeta, err := eng.ensureVecMeta()
 	if err != nil || emeta == nil {
 		t.Fatalf("ensureVecMeta: %v", err)
@@ -351,12 +367,37 @@ func TestHNSWRoundTripRecallAndSublinearBlocks(t *testing.T) {
 		queries = append(queries, normalizeToInt8(qf))
 	}
 
-	var totalRecall float64
+	gotAll := make([][]vecScore, len(queries))
 	for qi, qvec := range queries {
 		got, err := eng.vectorSearchByVec(emeta, qvec, nil, topK)
 		if err != nil {
 			t.Fatalf("query %d HNSW search: %v", qi, err)
 		}
+		gotAll[qi] = got
+	}
+
+	counted.mu.Lock()
+	totalHNSWVecChunkGets := 0
+	for _, n := range counted.vecChunkGets {
+		totalHNSWVecChunkGets += n
+	}
+	counted.mu.Unlock()
+	t.Logf("total vec:chunk:* reads across all HNSW queries = %d", totalHNSWVecChunkGets)
+	if totalHNSWVecChunkGets != 0 {
+		t.Fatalf("expected 0 vec:chunk:* reads during HNSW search, got %d", totalHNSWVecChunkGets)
+	}
+
+	_, chunks, err := eng.ensureVectors()
+	if err != nil {
+		t.Fatalf("ensureVectors: %v", err)
+	}
+	var totalRecallVsSQ4 float64
+	var totalRecallVsInt8 float64
+	var totalCosineRatio float64
+	code := make([]byte, sq4CodeSize(dims))
+
+	for qi, qvec := range queries {
+		got := gotAll[qi]
 		want, err := eng.vectorSearchBruteForce(qvec, nil, topK)
 		if err != nil {
 			t.Fatalf("query %d brute-force search: %v", qi, err)
@@ -364,26 +405,83 @@ func TestHNSWRoundTripRecallAndSublinearBlocks(t *testing.T) {
 		if len(want) == 0 {
 			continue
 		}
-		wantSet := make(map[uint32]float32, len(want))
-		for _, w := range want {
-			wantSet[w.id] = w.score
-		}
-		matched := 0
-		for _, g := range got {
-			if ws, ok := wantSet[g.id]; ok {
-				matched++
-				// Exact int8 rerank must produce identical scores to brute force!
-				if math.Abs(float64(g.score-ws)) > 1e-6 {
-					t.Fatalf("query %d doc %d score mismatch: hnsw=%v brute=%v", qi, g.id, g.score, ws)
+
+		// Compute exact brute-force SQ4 top-K and exact int8 cosine for every doc.
+		qf, qSum := int8ToFloat32Query(qvec)
+		sq4All := make([]vecScore, 0, numDocs)
+		exactCosByID := make(map[uint32]float64, numDocs)
+		for ci := range chunks {
+			for i, id := range chunks[ci].ids {
+				vec := chunks[ci].vecs[i*dims : (i+1)*dims]
+				exactCosByID[id] = float64(dotInt8(qvec, vec)) / 16129.0
+				quantizeSQ4(vec, code)
+				sc := dotSQ4(qf, qSum, code, dims)
+				if sc >= float32(vecMinDot) {
+					sq4All = append(sq4All, vecScore{id: id, score: sc / 16129.0})
 				}
 			}
 		}
-		totalRecall += float64(matched) / float64(len(want))
+		sort.Slice(sq4All, func(i, j int) bool {
+			if sq4All[i].score != sq4All[j].score {
+				return sq4All[i].score > sq4All[j].score
+			}
+			return sq4All[i].id < sq4All[j].id
+		})
+		sq4Top := sq4All
+		if len(sq4Top) > topK {
+			sq4Top = sq4Top[:topK]
+		}
+		sq4Set := make(map[uint32]struct{}, len(sq4Top))
+		for _, s := range sq4Top {
+			sq4Set[s.id] = struct{}{}
+		}
+		wantSet := make(map[uint32]float32, len(want))
+		var wantCosSum float64
+		for _, w := range want {
+			wantSet[w.id] = w.score
+			wantCosSum += float64(w.score)
+		}
+
+		matchedSQ4 := 0
+		matchedInt8 := 0
+		var gotCosSum float64
+		for i, g := range got {
+			if i > 0 && got[i].score > got[i-1].score {
+				t.Fatalf("query %d results not sorted descending at %d: %v > %v", qi, i, got[i].score, got[i-1].score)
+			}
+			if _, ok := sq4Set[g.id]; ok {
+				matchedSQ4++
+			}
+			exactCos := exactCosByID[g.id]
+			gotCosSum += exactCos
+			if ws, ok := wantSet[g.id]; ok {
+				matchedInt8++
+				if math.Abs(float64(g.score-ws)) > 0.10 {
+					t.Fatalf("query %d doc %d SQ4 score drift too large: hnsw=%v brute=%v", qi, g.id, g.score, ws)
+				}
+			}
+		}
+		totalRecallVsSQ4 += float64(matchedSQ4) / float64(len(sq4Top))
+		totalRecallVsInt8 += float64(matchedInt8) / float64(len(want))
+		if len(got) > 0 && wantCosSum > 0 {
+			gotMeanCos := gotCosSum / float64(len(got))
+			wantMeanCos := wantCosSum / float64(len(want))
+			totalCosineRatio += gotMeanCos / wantMeanCos
+		}
 	}
-	avgRecall := totalRecall / float64(len(queries))
-	t.Logf("HNSW u4 + exact int8 rerank average recall@%d over %d queries = %.4f", topK, len(queries), avgRecall)
-	if avgRecall < 0.90 {
-		t.Fatalf("recall@%d = %.4f, want >= 0.90", topK, avgRecall)
+	avgRecallVsSQ4 := totalRecallVsSQ4 / float64(len(queries))
+	avgRecallVsInt8 := totalRecallVsInt8 / float64(len(queries))
+	avgCosineRatio := totalCosineRatio / float64(len(queries))
+	t.Logf("HNSW inline SQ4 over %d queries: recall@%d vs SQ4=%.4f, recall@%d vs int8=%.4f, exact-int8 cosine ratio=%.4f (vec:chunk:* reads=%d)",
+		len(queries), topK, avgRecallVsSQ4, topK, avgRecallVsInt8, avgCosineRatio, totalHNSWVecChunkGets)
+	if avgRecallVsSQ4 < 0.90 {
+		t.Fatalf("recall@%d vs exact SQ4 = %.4f, want >= 0.90", topK, avgRecallVsSQ4)
+	}
+	if avgCosineRatio < 0.98 {
+		t.Fatalf("exact-int8 mean cosine ratio = %.4f, want >= 0.98", avgCosineRatio)
+	}
+	if avgRecallVsInt8 < 0.55 {
+		t.Fatalf("recall@%d vs exact int8 = %.4f, want >= 0.55", topK, avgRecallVsInt8)
 	}
 }
 

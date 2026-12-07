@@ -16,7 +16,8 @@ const (
 	hnswDefaultM              = 12
 	hnswDefaultM0             = 24
 	hnswDefaultEfConstruction = 48
-	hnswDefaultEfSearch       = 64
+	hnswDefaultEfSearch       = 40
+	hnswFrontierBatch         = 4
 	hnswDefaultBlockSize      = 256
 	hnswParallelGetWorkers    = 16
 
@@ -183,7 +184,7 @@ func (b *hnswBlock) nbrs(slot int) []uint32 {
 	return b.neighbors[b.neighborOffs[slot]:b.neighborOffs[slot+1]]
 }
 
-// hnswState holds lazy-loaded HNSW metadata, upper graph, and block/chunk caches.
+// hnswState holds lazy-loaded HNSW metadata, upper graph, and layer-0 block cache.
 // Attached via VectorMeta so Engine requires no struct changes.
 type hnswState struct {
 	mu            sync.RWMutex
@@ -191,14 +192,12 @@ type hnswState struct {
 	meta          *HNSWMeta
 	upper         *hnswUpperGraph
 	hnswBlocks    map[uint32]*hnswBlock
-	vecChunkCache map[uint32]*vecDocChunk
 	blocksFetched atomic.Uint64
 }
 
 func newHNSWState() *hnswState {
 	return &hnswState{
-		hnswBlocks:    make(map[uint32]*hnswBlock),
-		vecChunkCache: make(map[uint32]*vecDocChunk),
+		hnswBlocks: make(map[uint32]*hnswBlock),
 	}
 }
 
@@ -470,65 +469,6 @@ func (e *Engine) fetchHNSWBlocks(st *hnswState, dims int, blockIDs []uint32) err
 	return nil
 }
 
-// fetchVecChunks ensures all requested vec:chunk:<cid> blocks are cached in st.vecChunkCache.
-func (e *Engine) fetchVecChunks(st *hnswState, dims int, chunkIDs []uint32) error {
-	if len(chunkIDs) == 0 {
-		return nil
-	}
-	var missing []uint32
-	st.mu.RLock()
-	for _, cid := range chunkIDs {
-		if _, ok := st.vecChunkCache[cid]; !ok {
-			missing = append(missing, cid)
-		}
-	}
-	st.mu.RUnlock()
-	if len(missing) == 0 {
-		return nil
-	}
-
-	if len(missing) > 1 {
-		seen := make(map[uint32]struct{}, len(missing))
-		uniq := missing[:0]
-		for _, cid := range missing {
-			if _, ok := seen[cid]; !ok {
-				seen[cid] = struct{}{}
-				uniq = append(uniq, cid)
-			}
-		}
-		missing = uniq
-	}
-
-	keys := make([][]byte, len(missing))
-	for i, cid := range missing {
-		keys[i] = KeyVecChunk(cid)
-	}
-	vals, err := e.parallelGetKeys(keys)
-	if err != nil {
-		return err
-	}
-
-	decoded := make([]*vecDocChunk, len(missing))
-	for i, raw := range vals {
-		if len(raw) == 0 {
-			continue
-		}
-		ch := decodeVecDocChunk(raw, dims)
-		if ch != nil {
-			decoded[i] = ch
-		}
-	}
-
-	st.mu.Lock()
-	for i, cid := range missing {
-		if decoded[i] != nil {
-			st.vecChunkCache[cid] = decoded[i]
-		}
-	}
-	st.mu.Unlock()
-	return nil
-}
-
 // hnswCandidate is used in both max-heap (frontier) and min-heap (top-ef beam).
 type hnswCandidate struct {
 	nodeID uint32
@@ -574,8 +514,8 @@ func (h *minCandHeap) Pop() any {
 	return v
 }
 
-// hnswSearch performs greedy upper-layer descent in RAM, parallel-prefetched
-// layer-0 SQ4 beam search, and exact int8 rerank over the top candidates.
+// hnswSearch performs greedy upper-layer descent in RAM, batched parallel-prefetched
+// layer-0 SQ4 beam search, and direct inline SQ4 scoring (zero vec:chunk:* reads).
 func (e *Engine) hnswSearch(
 	st *hnswState,
 	meta *HNSWMeta,
@@ -589,7 +529,6 @@ func (e *Engine) hnswSearch(
 	}
 	dims := meta.Dims
 	blockSize := uint32(meta.BlockSize)
-	chunkSize := uint32(meta.ChunkSize)
 	qf, qSum := int8ToFloat32Query(qvec)
 
 	// 1. Greedy descent through upper layers (0 remote fetches).
@@ -623,14 +562,10 @@ func (e *Engine) hnswSearch(
 		}
 	}
 
-	// 2. Layer-0 beam search with parallel block prefetching.
+	// 2. Layer-0 beam search with batched frontier expansion and parallel block prefetching.
 	efSearch := hnswDefaultEfSearch
 	if topK > efSearch {
 		efSearch = topK
-	}
-	rerankK := topK * 3
-	if rerankK < 64 {
-		rerankK = 64
 	}
 	if allowedSet != nil {
 		// Expand search beam when filtering so selective filters still achieve high recall.
@@ -639,9 +574,6 @@ func (e *Engine) hnswSearch(
 		}
 		if efSearch < 256 {
 			efSearch = 256
-		}
-		if rerankK < efSearch {
-			rerankK = efSearch
 		}
 	}
 	if efSearch > meta.Count {
@@ -681,37 +613,45 @@ func (e *Engine) hnswSearch(
 	heap.Init(cands)
 	heap.Init(results)
 
-	unvisitedNbrs := make([]uint32, 0, hnswDefaultM0)
-	neededBids := make([]uint32, 0, hnswDefaultM0)
+	batch := make([]hnswCandidate, 0, hnswFrontierBatch)
+	unvisitedNbrs := make([]uint32, 0, hnswDefaultM0*hnswFrontierBatch)
+	neededBids := make([]uint32, 0, hnswDefaultM0*hnswFrontierBatch)
 
 	for cands.Len() > 0 {
-		curr := heap.Pop(cands).(hnswCandidate)
-		if results.Len() >= efSearch && curr.score < (*results)[0].score {
+		batch = batch[:0]
+		for len(batch) < hnswFrontierBatch && cands.Len() > 0 {
+			curr := heap.Pop(cands).(hnswCandidate)
+			if results.Len() >= efSearch && curr.score < (*results)[0].score {
+				break
+			}
+			batch = append(batch, curr)
+		}
+		if len(batch) == 0 {
 			break
 		}
 
-		cbid := curr.nodeID / blockSize
-		st.mu.RLock()
-		cblk := st.hnswBlocks[cbid]
-		st.mu.RUnlock()
-		if cblk == nil {
-			continue
-		}
-		cslot := int(curr.nodeID - cblk.startID)
-		nbrs := cblk.nbrs(cslot)
-
 		unvisitedNbrs = unvisitedNbrs[:0]
 		neededBids = neededBids[:0]
-		for _, nb := range nbrs {
-			if int(nb) >= meta.Count {
+		st.mu.RLock()
+		for _, curr := range batch {
+			cbid := curr.nodeID / blockSize
+			cblk := st.hnswBlocks[cbid]
+			if cblk == nil {
 				continue
 			}
-			if !markVisited(nb) {
-				continue
+			cslot := int(curr.nodeID - cblk.startID)
+			for _, nb := range cblk.nbrs(cslot) {
+				if int(nb) >= meta.Count {
+					continue
+				}
+				if !markVisited(nb) {
+					continue
+				}
+				unvisitedNbrs = append(unvisitedNbrs, nb)
+				neededBids = append(neededBids, nb/blockSize)
 			}
-			unvisitedNbrs = append(unvisitedNbrs, nb)
-			neededBids = append(neededBids, nb/blockSize)
 		}
+		st.mu.RUnlock()
 		if len(unvisitedNbrs) == 0 {
 			continue
 		}
@@ -744,66 +684,18 @@ func (e *Engine) hnswSearch(
 		st.mu.RUnlock()
 	}
 
-	// 3. Sort beam candidates descending by SQ4 score and select rerankK.
-	beam := make([]hnswCandidate, results.Len())
-	copy(beam, *results)
-	sort.Slice(beam, func(i, j int) bool {
-		if beam[i].score != beam[j].score {
-			return beam[i].score > beam[j].score
-		}
-		return beam[i].nodeID < beam[j].nodeID
-	})
-
-	rerank := make([]hnswCandidate, 0, min(len(beam), rerankK))
-	for _, c := range beam {
+	// 3. Score and return top-K directly from inline SQ4 scores (0 vec:chunk:* reads).
+	scored := make([]vecScore, 0, results.Len())
+	for _, c := range *results {
 		if allowedSet != nil {
 			if _, ok := allowedSet[c.docID]; !ok {
 				continue
 			}
 		}
-		rerank = append(rerank, c)
-		if len(rerank) >= rerankK {
-			break
+		if c.score >= float32(vecMinDot) {
+			scored = append(scored, vecScore{id: c.docID, score: c.score / 16129.0})
 		}
 	}
-	if len(rerank) == 0 {
-		return nil, nil
-	}
-
-	// 4. Parallel-fetch ONLY the distinct vec:chunk:<cid> blocks needed for exact int8 rerank.
-	chunkIDs := make([]uint32, 0, len(rerank))
-	for _, c := range rerank {
-		chunkIDs = append(chunkIDs, c.nodeID/chunkSize)
-	}
-	if err := e.fetchVecChunks(st, dims, chunkIDs); err != nil {
-		return nil, err
-	}
-
-	scored := make([]vecScore, 0, len(rerank))
-	st.mu.RLock()
-	for _, c := range rerank {
-		cid := c.nodeID / chunkSize
-		slot := int(c.nodeID % chunkSize)
-		ch := st.vecChunkCache[cid]
-		if ch == nil || slot >= len(ch.ids) {
-			continue
-		}
-		id := ch.ids[slot]
-		if allowedSet != nil {
-			if _, ok := allowedSet[id]; !ok {
-				continue
-			}
-		}
-		base := slot * dims
-		var dot int32
-		for d := 0; d < dims; d++ {
-			dot += int32(ch.vecs[base+d]) * int32(qvec[d])
-		}
-		if dot >= vecMinDot {
-			scored = append(scored, vecScore{id: id, score: float32(dot) / 16129.0})
-		}
-	}
-	st.mu.RUnlock()
 
 	sort.Slice(scored, func(i, j int) bool {
 		if scored[i].score != scored[j].score {

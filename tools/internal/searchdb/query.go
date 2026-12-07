@@ -18,7 +18,7 @@ import (
 const (
 	maxPrefixExpansionTokens = 32
 	prefixExpandThreshold    = 25
-	maxRankHydrate           = 250
+	maxRankHydrate           = 64
 	defaultGetManyWorkers    = 16
 )
 
