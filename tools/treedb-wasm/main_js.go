@@ -289,6 +289,7 @@ func dispatch(eng *searchdb.Engine, a js.Value) (*searchdb.Engine, js.Value, err
 			MegaOnly:        boolField(a, "megaOnly"),
 			CarriersOnly:    boolField(a, "carriersOnly"),
 			CorrectionsOnly: boolField(a, "correctionsOnly"),
+			Semantic:        boolField(a, "semantic"),
 			Sort:            stringField(a, "sort", "relevance"),
 			Limit:           intField(a, "limit", searchdb.DefaultSearchLimit),
 			Offset:          intField(a, "offset", 0),

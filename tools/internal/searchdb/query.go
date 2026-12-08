@@ -559,11 +559,12 @@ func (e *Engine) Search(q SearchQuery) (SearchResult, error) {
 	}
 
 	// Hybrid / Semantic vector retrieval via TreeDB-native Potion-8M int8 index.
-	// Trigger when user entered a conceptual multi-word query or when lexical
-	// search returned fewer than 10 matches.
+	// Lexical-first by default: only run HNSW vector retrieval when explicitly
+	// requested via q.Semantic or as an automatic fallback when exact lexical
+	// search returns fewer than 10 matches.
 	searchMode := "lexical"
 	var vecRankBoost map[uint32]float64
-	if len(terms) > 0 && (len(candidates) < 10 || len(terms) >= 2) {
+	if len(terms) > 0 && (q.Semantic || len(candidates) < 10) {
 		var allowedSet map[uint32]struct{}
 		filterOnlyLists := make([][]uint32, 0, 5)
 		if labFilter != nil {

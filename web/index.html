@@ -259,6 +259,15 @@
             <button id="reset-filters-btn" class="link-reset" type="button" hidden>Reset all</button>
           </div>
 
+          <div id="semantic-facet-group" class="facet-group">
+            <span class="facet-group-label">Search mode</span>
+            <label class="toggle-row toggle-row--semantic" title="Blend Potion-8M vector similarity with lexical matches even when lexical search finds 10+ hits (automatic fallback still runs when lexical hits &lt; 10)">
+              <input id="toggle-semantic" type="checkbox">
+              <span class="toggle-text">Semantic / Hybrid</span>
+              <span class="toggle-badge">Potion-8M</span>
+            </label>
+          </div>
+
           <div id="lab-facet-group" class="facet-group" hidden>
             <span class="facet-group-label">Source / Lab</span>
             <div id="lab-facets" class="kind-chips" role="group" aria-label="Filter by source lab"></div>
