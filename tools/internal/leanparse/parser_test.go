@@ -286,3 +286,42 @@ end PaperLib.SelectTest
 		t.Fatalf("last_kept missing first_kept: %v", kept[1].BodyRefs)
 	}
 }
+
+func TestParseEraPaperDir_DefaultAndHumanAuthors(t *testing.T) {
+	// 1. Era paper without human authors defaults to "Google DeepMind".
+	emptyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(emptyDir, "README.md"), []byte("# DeepMind Era Paper\n\nA formalization overview.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d1, m1 := ParseEraPaperDir(emptyDir, "arxiv/2601.00001", "google-deepmind/formal-conjectures", "main", "", "2601.00001")
+	if d1 == nil || m1 == nil {
+		t.Fatalf("expected non-nil decl and meta for empty-author era paper")
+	}
+	if m1.AuthorsJoined != "Google DeepMind" || len(d1.Refs) != 1 || d1.Refs[0].Authors != "Google DeepMind" {
+		t.Fatalf("expected Google DeepMind fallback author, got meta=%q refs=%+v", m1.AuthorsJoined, d1.Refs)
+	}
+
+	// 2. Era paper with real human authors preserves them.
+	humanDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(humanDir, "README.md"), []byte("# Human Authored Paper\n\nOverview text.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	yamlContent := `sources:
+  - title: "Human Authored Paper"
+    authors:
+      - "Paata Ivanisvili"
+      - "S. Lester"
+    year: 2025
+`
+	if err := os.WriteFile(filepath.Join(humanDir, "formalization.yaml"), []byte(yamlContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d2, m2 := ParseEraPaperDir(humanDir, "arxiv/2501.00002", "google-deepmind/formal-conjectures", "main", "Google DeepMind", "2501.00002")
+	if d2 == nil || m2 == nil {
+		t.Fatalf("expected non-nil decl and meta for human-authored era paper")
+	}
+	wantAuthors := "Paata Ivanisvili, S. Lester"
+	if m2.AuthorsJoined != wantAuthors || len(d2.Refs) != 1 || d2.Refs[0].Authors != wantAuthors {
+		t.Fatalf("expected human authors %q preserved, got meta=%q refs=%+v", wantAuthors, m2.AuthorsJoined, d2.Refs)
+	}
+}
