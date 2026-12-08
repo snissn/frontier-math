@@ -123,6 +123,7 @@ type SearchQuery struct {
 	MegaOnly        bool   `json:"megaOnly,omitempty"`
 	CarriersOnly    bool   `json:"carriersOnly,omitempty"`
 	CorrectionsOnly bool   `json:"correctionsOnly,omitempty"`
+	Semantic        bool   `json:"semantic,omitempty"`
 	Sort            string `json:"sort,omitempty"`
 	Limit           int    `json:"limit,omitempty"`
 	Offset          int    `json:"offset,omitempty"`

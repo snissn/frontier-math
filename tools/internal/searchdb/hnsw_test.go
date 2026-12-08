@@ -134,6 +134,7 @@ type countingReadStore struct {
 	inner ReadStore
 
 	mu           sync.Mutex
+	hnswAnyGets  map[string]int
 	hnswBlkGets  map[string]int
 	vecChunkGets map[string]int
 }
@@ -141,15 +142,19 @@ type countingReadStore struct {
 func newCountingReadStore(inner ReadStore) *countingReadStore {
 	return &countingReadStore{
 		inner:        inner,
+		hnswAnyGets:  make(map[string]int),
 		hnswBlkGets:  make(map[string]int),
 		vecChunkGets: make(map[string]int),
 	}
 }
 
 func (c *countingReadStore) Get(key []byte) ([]byte, error) {
-	if bytes.HasPrefix(key, []byte("vec:hnsw:blk:")) {
+	if bytes.HasPrefix(key, []byte("vec:hnsw:")) {
 		c.mu.Lock()
-		c.hnswBlkGets[string(key)]++
+		c.hnswAnyGets[string(key)]++
+		if bytes.HasPrefix(key, []byte("vec:hnsw:blk:")) {
+			c.hnswBlkGets[string(key)]++
+		}
 		c.mu.Unlock()
 	} else if bytes.HasPrefix(key, []byte("vec:chunk:")) {
 		c.mu.Lock()
@@ -764,5 +769,184 @@ func BenchmarkBuildHNSW_32768x256(b *testing.B) {
 		if g.count != 32768 {
 			b.Fatalf("unexpected count: %d", g.count)
 		}
+	}
+}
+
+func TestSearch_OptionalSemanticToggleAndFallback(t *testing.T) {
+	tmpDir := t.TempDir()
+	repoDir := filepath.Join(tmpDir, "repo")
+	dbDir := filepath.Join(tmpDir, "db")
+
+	if err := os.MkdirAll(filepath.Join(repoDir, "PaperLib", "NumberTheory", "Zeta"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var leanSrc strings.Builder
+	leanSrc.WriteString("module\nnamespace PaperLib.NumberTheory.Zeta\n\n")
+	// 12 declarations matching both "riemann" and "zeta" (>= 10 exact lexical hits).
+	for i := 1; i <= 12; i++ {
+		fmt.Fprintf(&leanSrc, "/-- Analytic continuation of the Riemann zeta function case %d. -/\n", i)
+		fmt.Fprintf(&leanSrc, "theorem riemann_zeta_case_%d (s : Nat) : s = s := rfl\n\n", i)
+	}
+	// 2 declarations matching "selmer" and "rank" (< 10 exact lexical hits).
+	for i := 1; i <= 2; i++ {
+		fmt.Fprintf(&leanSrc, "/-- Bounding the Selmer rank for elliptic curves case %d. -/\n", i)
+		fmt.Fprintf(&leanSrc, "theorem selmer_rank_case_%d (n : Nat) : n = n := rfl\n\n", i)
+	}
+	leanSrc.WriteString("end PaperLib.NumberTheory.Zeta\n")
+
+	leanPath := filepath.Join(repoDir, "PaperLib", "NumberTheory", "Zeta", "Basic.lean")
+	if err := os.WriteFile(leanPath, []byte(leanSrc.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	manifest, err := BuildIndex(BuildOptions{
+		RepoDir:   repoDir,
+		WorkDir:   dbDir,
+		CommitSHA: "deadbeef",
+		Workers:   2,
+	})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+	if manifest.TotalDecls != 14 {
+		t.Fatalf("expected 14 decls, got %d", manifest.TotalDecls)
+	}
+
+	// Ingest synthetic Potion-8M vectors + HNSW index for all 14 declarations.
+	const dims = 32
+	baseVec := make([]float64, dims)
+	for d := 0; d < dims; d++ {
+		baseVec[d] = 1.0
+	}
+	unitInt8 := normalizeToInt8(baseVec)
+
+	vocabTokens := []string{"riemann", "zeta", "selmer", "rank", "analytic", "elliptic"}
+	vocabPath := filepath.Join(tmpDir, "vocab.bin")
+	var vb bytes.Buffer
+	vb.WriteString("PVOC")
+	_ = binary.Write(&vb, binary.LittleEndian, uint32(dims))
+	_ = binary.Write(&vb, binary.LittleEndian, uint32(len(vocabTokens)))
+	for _, tok := range vocabTokens {
+		_ = binary.Write(&vb, binary.LittleEndian, uint16(len(tok)))
+		vb.WriteString(tok)
+		for d := 0; d < dims; d++ {
+			vb.WriteByte(byte(unitInt8[d]))
+		}
+	}
+	if err := os.WriteFile(vocabPath, vb.Bytes(), 0o644); err != nil {
+		t.Fatalf("write vocab.bin: %v", err)
+	}
+
+	docsPath := filepath.Join(tmpDir, "docs.bin")
+	var dbBuf bytes.Buffer
+	dbBuf.WriteString("PDOC")
+	_ = binary.Write(&dbBuf, binary.LittleEndian, uint32(dims))
+	_ = binary.Write(&dbBuf, binary.LittleEndian, uint32(manifest.TotalDecls))
+	for id := uint32(1); id <= uint32(manifest.TotalDecls); id++ {
+		_ = binary.Write(&dbBuf, binary.LittleEndian, id)
+		for d := 0; d < dims; d++ {
+			dbBuf.WriteByte(byte(unitInt8[d]))
+		}
+	}
+	if err := os.WriteFile(docsPath, dbBuf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write docs.bin: %v", err)
+	}
+
+	if _, err := IngestPotionVectors(dbDir, vocabPath, docsPath, "synthetic-32d"); err != nil {
+		t.Fatalf("IngestPotionVectors: %v", err)
+	}
+
+	roDB, err := OpenReadOnly(dbDir)
+	if err != nil {
+		t.Fatalf("OpenReadOnly: %v", err)
+	}
+	counted := newCountingReadStore(roDB)
+	eng, err := NewEngine(counted)
+	if err != nil {
+		_ = roDB.Close()
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	countVecReads := func() (hnswGets, chunkGets int) {
+		counted.mu.Lock()
+		defer counted.mu.Unlock()
+		for _, n := range counted.hnswAnyGets {
+			hnswGets += n
+		}
+		for _, n := range counted.vecChunkGets {
+			chunkGets += n
+		}
+		return hnswGets, chunkGets
+	}
+
+	// 1. 2-word query with >= 10 exact lexical hits and Semantic: false -> lexical-only, 0 vec:hnsw:* / vec:chunk:* reads.
+	resLex, err := eng.Search(SearchQuery{
+		Q:        "riemann zeta",
+		Semantic: false,
+		Limit:    25,
+	})
+	if err != nil {
+		t.Fatalf("Search(riemann zeta, Semantic=false): %v", err)
+	}
+	if resLex.SearchMode != "lexical" {
+		t.Fatalf("SearchMode = %q, want %q", resLex.SearchMode, "lexical")
+	}
+	if resLex.Total < 10 {
+		t.Fatalf("Total = %d, want >= 10", resLex.Total)
+	}
+	hnswGets, chunkGets := countVecReads()
+	if hnswGets != 0 || chunkGets != 0 {
+		t.Fatalf("lexical-first query performed vector reads: vec:hnsw:*=%d, vec:chunk:*=%d, want 0", hnswGets, chunkGets)
+	}
+
+	// 2. Same 2-word query with Semantic: true -> triggers HNSW and returns SearchMode == "hybrid".
+	resHybrid, err := eng.Search(SearchQuery{
+		Q:        "riemann zeta",
+		Semantic: true,
+		Limit:    25,
+	})
+	if err != nil {
+		t.Fatalf("Search(riemann zeta, Semantic=true): %v", err)
+	}
+	if resHybrid.SearchMode != "hybrid" {
+		t.Fatalf("SearchMode = %q, want %q", resHybrid.SearchMode, "hybrid")
+	}
+	hnswGetsAfterOptIn, chunkGetsAfterOptIn := countVecReads()
+	if hnswGetsAfterOptIn == 0 {
+		t.Fatalf("expected HNSW reads when Semantic=true, got 0")
+	}
+	if chunkGetsAfterOptIn != 0 {
+		t.Fatalf("expected 0 vec:chunk:* reads with HNSW index, got %d", chunkGetsAfterOptIn)
+	}
+
+	// 3a. Query with < 10 exact lexical hits and Semantic: false -> automatic HNSW fallback ("hybrid").
+	resFallbackHybrid, err := eng.Search(SearchQuery{
+		Q:        "selmer rank",
+		Semantic: false,
+		Limit:    25,
+	})
+	if err != nil {
+		t.Fatalf("Search(selmer rank, Semantic=false): %v", err)
+	}
+	if resFallbackHybrid.SearchMode != "hybrid" {
+		t.Fatalf("fallback SearchMode = %q, want %q", resFallbackHybrid.SearchMode, "hybrid")
+	}
+
+	// 3b. Query with 0 exact lexical hits and Semantic: false -> automatic HNSW fallback ("semantic").
+	resFallbackSemantic, err := eng.Search(SearchQuery{
+		Q:        "analytic elliptic",
+		Semantic: false,
+		Limit:    25,
+	})
+	if err != nil {
+		t.Fatalf("Search(analytic elliptic, Semantic=false): %v", err)
+	}
+	if resFallbackSemantic.SearchMode != "semantic" {
+		t.Fatalf("zero-lexical fallback SearchMode = %q, want %q", resFallbackSemantic.SearchMode, "semantic")
+	}
+	if resFallbackSemantic.Total == 0 {
+		t.Fatalf("expected semantic fallback hits, got 0")
 	}
 }

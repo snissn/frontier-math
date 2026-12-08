@@ -86,6 +86,7 @@
     correctionsFacetGroup: $("corrections-facet-group"),
     toggleCorrections: $("toggle-corrections"),
     countCorrections: $("count-corrections"),
+    toggleSemantic: $("toggle-semantic"),
     kindFacets: $("kind-facets"),
     areaFacets: $("area-facets"),
     atlasView: $("atlas-view"),
@@ -250,6 +251,7 @@
     megaOnly: false,
     carriersOnly: false,
     correctionsOnly: false,
+    semantic: false,
     authorNorm: "",
     paperId: "",
     declId: 0,
@@ -998,7 +1000,7 @@
   // --- Search & Facets ---
 
   function hasActiveFilters() {
-    return Boolean(state.lab || state.repo || state.area || state.subarea || state.kind || state.megaOnly || state.carriersOnly || state.correctionsOnly || state.sort !== "relevance");
+    return Boolean(state.lab || state.repo || state.area || state.subarea || state.kind || state.megaOnly || state.carriersOnly || state.correctionsOnly || state.semantic || state.sort !== "relevance");
   }
 
   function isAtlasLandingMode() {
@@ -1150,6 +1152,8 @@
       else url.searchParams.delete("repo");
       if (state.correctionsOnly) url.searchParams.set("corrections", "1");
       else url.searchParams.delete("corrections");
+      if (state.semantic) url.searchParams.set("semantic", "1");
+      else url.searchParams.delete("semantic");
       if (state.authorNorm) url.searchParams.set("author", state.authorNorm);
       else url.searchParams.delete("author");
       if (state.paperId) url.searchParams.set("paper", state.paperId);
@@ -1218,6 +1222,7 @@
         megaOnly: state.megaOnly,
         carriersOnly: state.carriersOnly,
         correctionsOnly: state.correctionsOnly,
+        semantic: state.semantic,
         sort: state.sort,
         limit: PAGE_SIZE,
         offset: state.offset
@@ -1316,6 +1321,9 @@
       dom.correctionsFacetGroup.hidden = corrCount === 0 && !state.correctionsOnly;
       dom.toggleCorrections.checked = state.correctionsOnly;
       dom.countCorrections.textContent = formatInt(corrCount);
+    }
+    if (dom.toggleSemantic) {
+      dom.toggleSemantic.checked = state.semantic;
     }
 
     // Declaration kinds
@@ -1430,6 +1438,15 @@
     if (state.kind) pills.push({ label: `Kind: ${state.kind}`, clear: () => { state.kind = ""; } });
     if (state.megaOnly) pills.push({ label: "Megatheorems", clear: () => { state.megaOnly = false; } });
     if (state.carriersOnly) pills.push({ label: "Carriers", clear: () => { state.carriersOnly = false; } });
+    if (state.semantic) {
+      pills.push({
+        label: "Semantic (Potion-8M)",
+        clear: () => {
+          state.semantic = false;
+          syncUrlQuery();
+        }
+      });
+    }
 
     for (const p of pills) {
       const btn = document.createElement("button");
@@ -3750,6 +3767,7 @@
     state.megaOnly = false;
     state.carriersOnly = false;
     state.correctionsOnly = false;
+    state.semantic = false;
     state.authorNorm = "";
     state.paperId = "";
     state.declId = 0;
@@ -3917,6 +3935,7 @@
     state.megaOnly = false;
     state.carriersOnly = false;
     state.correctionsOnly = false;
+    state.semantic = false;
     state.authorNorm = "";
     state.paperId = "";
     state.declId = 0;
@@ -4766,6 +4785,18 @@
       runSearch({ resetOffset: true });
     });
   }
+  if (dom.toggleSemantic) {
+    dom.toggleSemantic.addEventListener("change", () => {
+      state.semantic = dom.toggleSemantic.checked;
+      syncUrlQuery();
+      if (state.query || !isAtlasLandingMode()) {
+        runSearch({ resetOffset: true });
+      } else {
+        renderFacets();
+        renderActivePills();
+      }
+    });
+  }
   const agentCtaDropdown = $("agent-cta-dropdown");
   const agentCtaTrigger = $("agent-cta-trigger");
   if (agentCtaTrigger && agentCtaDropdown) {
@@ -4809,10 +4840,12 @@
   const initialRepo = initParams.get("repo") || "";
   const initialAuthor = initParams.get("author") || "";
   const initialCorrections = initParams.get("corrections") === "1";
+  const initialSemantic = initParams.get("semantic") === "1";
   const initialTab = initParams.get("tab") || "";
   if (initialRepo) state.repo = initialRepo;
   if (initialAuthor) state.authorNorm = initialAuthor.toLowerCase().trim();
   if (initialCorrections) state.correctionsOnly = true;
+  if (initialSemantic) state.semantic = true;
   if (initialArea) {
     state.area = initialArea;
     state.subarea = initialSubarea;
