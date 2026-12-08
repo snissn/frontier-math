@@ -1685,3 +1685,169 @@ func TestGraphSymInternerAndGraphDeclsCapPreservesMainTheorems(t *testing.T) {
 		t.Fatalf("expected hydrateNode called exactly once per final node (%d), got %d", len(graph.Nodes), hydratedCount)
 	}
 }
+
+func TestBuildAuthorsIndex_FiltersAmbiguousSurnamesAndIncludesLabs(t *testing.T) {
+	papers := map[string]*paperAccum{
+		"p-ambig-1": {
+			id:         "p-ambig-1",
+			title:      "Ambiguous Surnames One",
+			authors:    "Chen, Ma",
+			year:       2024,
+			totalDecls: 12,
+			areaCounts: map[string]int{"Analysis": 12},
+		},
+		"p-ambig-2": {
+			id:         "p-ambig-2",
+			title:      "Ambiguous Surnames Two",
+			authors:    "Liu, Wang, Zhang, Li",
+			year:       2025,
+			totalDecls: 8,
+			areaCounts: map[string]int{"Algebra": 8},
+		},
+		"p-humans": {
+			id:         "p-humans",
+			title:      "Full Names Collaboration",
+			authors:    "Paata Ivanisvili, S. Lester, and J.-P. Serre",
+			year:       2025,
+			totalDecls: 30,
+			areaCounts: map[string]int{"NumberTheory": 30},
+		},
+		"p-gdm-1": {
+			id:         "p-gdm-1",
+			title:      "DeepMind Era Paper One",
+			authors:    "Google DeepMind",
+			year:       2025,
+			totalDecls: 15,
+			areaCounts: map[string]int{"Combinatorics": 15},
+		},
+		"p-gdm-2": {
+			id:         "p-gdm-2",
+			title:      "DeepMind Era Paper Two",
+			authors:    "DeepMind",
+			year:       2026,
+			totalDecls: 20,
+			areaCounts: map[string]int{"NumberTheory": 20},
+		},
+		"p-gdm-3": {
+			id:         "p-gdm-3",
+			title:      "DeepMind Era Paper Three",
+			authors:    "Google DeepMind Formalization",
+			year:       2026,
+			totalDecls: 10,
+			areaCounts: map[string]int{"Geometry": 10},
+		},
+		"p-openai": {
+			id:         "p-openai",
+			title:      "OpenAI Preprint",
+			authors:    "OpenAI",
+			year:       2026,
+			totalDecls: 5,
+			areaCounts: map[string]int{"Algebra": 5},
+		},
+		"p-anthropic-1": {
+			id:         "p-anthropic-1",
+			title:      "Anthropic Formal Math",
+			authors:    "Anthropic",
+			year:       2026,
+			totalDecls: 7,
+			areaCounts: map[string]int{"Topology": 7},
+		},
+		"p-anthropic-2": {
+			id:         "p-anthropic-2",
+			title:      "Claude Proof Exploration",
+			authors:    "Claude",
+			year:       2026,
+			totalDecls: 9,
+			areaCounts: map[string]int{"Logic": 9},
+		},
+		"p-axiom-1": {
+			id:         "p-axiom-1",
+			title:      "Axiom Preprint One",
+			authors:    "Axiom Math",
+			year:       2026,
+			totalDecls: 11,
+			areaCounts: map[string]int{"NumberTheory": 11},
+		},
+		"p-axiom-2": {
+			id:         "p-axiom-2",
+			title:      "Axiom Preprint Two",
+			authors:    "AxiomMath",
+			year:       2026,
+			totalDecls: 6,
+			areaCounts: map[string]int{"Algebra": 6},
+		},
+	}
+
+	dir, details := buildAuthorsIndex(papers)
+
+	// 1. Ambiguous single-token surnames must be excluded.
+	for _, banned := range []string{"chen", "ma", "liu", "wang", "zhang", "li"} {
+		if _, exists := details[banned]; exists {
+			t.Fatalf("expected ambiguous single-token surname %q to be excluded from authors index", banned)
+		}
+	}
+
+	// 2. Full human names must be preserved with co-author links intact.
+	wantHumans := map[string]string{
+		"paata ivanisvili": "Paata Ivanisvili",
+		"s. lester":        "S. Lester",
+		"j.-p. serre":      "J.-P. Serre",
+	}
+	for norm, display := range wantHumans {
+		d, ok := details[norm]
+		if !ok {
+			t.Fatalf("expected human author %q (%q) in details, got keys: %v", display, norm, dir)
+		}
+		if d.Name != display {
+			t.Fatalf("expected display name %q for %q, got %q", display, norm, d.Name)
+		}
+		if len(d.Coauthors) != 2 {
+			t.Fatalf("expected 2 coauthors for %q, got %+v", display, d.Coauthors)
+		}
+		coNorms := make(map[string]int, len(d.Coauthors))
+		for _, co := range d.Coauthors {
+			coNorms[co.Norm] = co.SharedPapers
+		}
+		for otherNorm := range wantHumans {
+			if otherNorm == norm {
+				continue
+			}
+			if coNorms[otherNorm] != 1 {
+				t.Fatalf("expected coauthor link %q <-> %q with 1 shared paper, got %+v", norm, otherNorm, d.Coauthors)
+			}
+		}
+	}
+
+	// 3. Recognized AI labs must be canonicalized and merged.
+	gdm, ok := details["google deepmind"]
+	if !ok {
+		t.Fatalf("expected canonical Google DeepMind entry in details")
+	}
+	if gdm.Name != "Google DeepMind" || len(gdm.Papers) != 3 || gdm.TotalDecls != 45 {
+		t.Fatalf("expected Google DeepMind to merge 3 papers (45 decls), got name=%q papers=%d decls=%d",
+			gdm.Name, len(gdm.Papers), gdm.TotalDecls)
+	}
+	if _, legacy := details["deepmind"]; legacy {
+		t.Fatalf("expected raw 'deepmind' key to merge into 'google deepmind'")
+	}
+
+	wantOrgs := []struct {
+		norm   string
+		name   string
+		papers int
+	}{
+		{"openai", "OpenAI", 1},
+		{"anthropic", "Anthropic", 2},
+		{"axiom", "Axiom", 2},
+	}
+	for _, want := range wantOrgs {
+		got, ok := details[want.norm]
+		if !ok {
+			t.Fatalf("expected org author %q (%q) in details", want.name, want.norm)
+		}
+		if got.Name != want.name || len(got.Papers) != want.papers {
+			t.Fatalf("org %q mismatch: got name=%q papers=%d, want name=%q papers=%d",
+				want.norm, got.Name, len(got.Papers), want.name, want.papers)
+		}
+	}
+}

@@ -455,7 +455,10 @@ func ParseEraPaperDir(dir, relPrefix, repoSlug, branch, lab, fallbackTitle strin
 		d.Subarea = subarea
 	}
 
-	authorsJoined := lab
+	authorsJoined := strings.TrimSpace(lab)
+	if authorsJoined == "" || strings.EqualFold(authorsJoined, "deepmind") {
+		authorsJoined = "Google DeepMind"
+	}
 	if len(authors) > 0 {
 		authorsJoined = strings.Join(authors, ", ")
 	}
@@ -552,7 +555,10 @@ func ParseProjectReadme(dir, relPrefix, repoSlug, branch, lab, fallbackTitle, re
 	url := fmt.Sprintf("https://github.com/%s/blob/%s/%s", repoSlug, branch, targetRel)
 	area := InferMathArea(title, abstract)
 
-	refAuthors := lab
+	refAuthors := strings.TrimSpace(lab)
+	if refAuthors == "" && strings.Contains(strings.ToLower(repoSlug), "deepmind") {
+		refAuthors = "Google DeepMind"
+	}
 	refYear := 2026
 	refURL := url
 	sig := ""

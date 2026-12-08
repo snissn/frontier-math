@@ -10,8 +10,6 @@ import (
 
 var ignoredAuthorNorms = map[string]bool{
 	"":                   true,
-	"google deepmind":    true,
-	"deepmind":           true,
 	"et al":              true,
 	"et al.":             true,
 	"unknown":            true,
@@ -21,6 +19,26 @@ var ignoredAuthorNorms = map[string]bool{
 	"mathlib":            true,
 	"stacks project":     true,
 	"the stacks project": true,
+}
+
+var canonicalOrgAuthor = map[string]string{
+	"google deepmind":               "Google DeepMind",
+	"deepmind":                      "Google DeepMind",
+	"google deepmind formalization": "Google DeepMind",
+	"openai":                        "OpenAI",
+	"anthropic":                     "Anthropic",
+	"claude":                        "Anthropic",
+	"axiom":                         "Axiom",
+	"axiom math":                    "Axiom",
+	"axiommath":                     "Axiom",
+}
+
+func isFullHumanAuthorName(name string) bool {
+	if len(strings.Fields(name)) >= 2 {
+		return true
+	}
+	dot := strings.IndexByte(name, '.')
+	return dot > 0 && dot < len(name)-1
 }
 
 // splitAuthorNames splits a paper's author string into individual clean author names.
@@ -50,6 +68,12 @@ func splitAuthorNames(raw string) []string {
 		}
 		// Skip entries that look like pure years or URLs.
 		if strings.HasPrefix(norm, "http") || strings.HasPrefix(norm, "arxiv") {
+			continue
+		}
+		if orgDisplay, isOrg := canonicalOrgAuthor[norm]; isOrg {
+			name = orgDisplay
+			norm = normalizeAuthorName(orgDisplay)
+		} else if !isFullHumanAuthorName(name) {
 			continue
 		}
 		if _, dup := seen[norm]; dup {
