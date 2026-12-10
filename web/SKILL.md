@@ -93,9 +93,44 @@ treedb-index authors --db /tmp/frontier-math-db --q kaneko --limit 20 --offset 0
 treedb-index author --db /tmp/frontier-math-db --norm "ikuya kaneko"
 ```
 
-## 3. Direct Static Object-Store, Manifest & WASM Assets
+## 3. Zero-Download Streaming MCP Server & Direct Static Assets
 
-The site serves a pure static TreeDB object store (static JSON + immutable 128 KiB HTTP `206 Range` segments + `TreeDB/readonly` WASM—no server-side API or JSON-RPC endpoint is hosted at `manifest.json`; native remote stdio MCP streaming is tracked separately).
+`math.treedb.dev` remains a 100% static TreeDB object store (static JSON + ~500 KiB metadata pack + immutable 128 KiB HTTP `206 Range` segments + `TreeDB/readonly` WASM). Instead of downloading the full release tarball, `treedb-index mcp --remote` (and `--remote` on every read CLI subcommand) streams only the needed 128 KiB Range blocks on demand and caches them locally.
+
+### MCP Client Configuration (`mcp_config.json`)
+
+Install the binary once (`go install github.com/snissn/frontier-math/tools/treedb-index@main`) and register the stdio MCP server in Claude Code, Codex, Cursor, or Antigravity:
+
+```json
+{
+  "mcpServers": {
+    "frontier-math-treedb": {
+      "command": "treedb-index",
+      "args": [
+        "mcp",
+        "--remote",
+        "https://math.treedb.dev/release/manifest.json"
+      ]
+    }
+  }
+}
+```
+
+Exposed MCP tools: `frontier_math_search`, `frontier_math_get_decl`, `frontier_math_get_module`, `frontier_math_get_paper`, `frontier_math_search_authors`, `frontier_math_get_author`, and `frontier_math_stats`.
+
+### Zero-Download `--remote` CLI Quickstart
+
+```sh
+# Start the stdio MCP server directly over HTTP 206 Range streaming (defaults to math.treedb.dev)
+treedb-index mcp --remote https://math.treedb.dev/release/manifest.json
+
+# Query or inspect corpus stats without downloading the full release pack (--remote caches blocks locally)
+treedb-index stats --remote https://math.treedb.dev/release/manifest.json
+treedb-index query --remote https://math.treedb.dev/release/manifest.json --q "Prime Geodesic Theorem" --semantic --limit 10
+treedb-index author --remote https://math.treedb.dev/release/manifest.json --norm "ikuya kaneko"
+```
+
+### Direct Static Object-Store, Manifest & WASM Assets
 
 - Live Manifest JSON: `https://math.treedb.dev/release/manifest.json`
 - B+Tree Metadata Pack (~500 KiB): `https://math.treedb.dev/release/formal-papers-meta.tar.gz`

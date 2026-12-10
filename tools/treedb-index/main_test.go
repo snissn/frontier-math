@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +18,7 @@ import (
 
 type testFixture struct {
 	dbDir    string
+	outDir   string
 	packPath string
 	manifest *searchdb.Manifest
 }
@@ -135,6 +139,7 @@ end SpectralGap
 
 	return testFixture{
 		dbDir:    dbDir,
+		outDir:   outDir,
 		packPath: filepath.Join(outDir, packed.PackFile),
 		manifest: packed,
 	}
@@ -142,19 +147,30 @@ end SpectralGap
 
 func TestOpenEngine_Errors(t *testing.T) {
 	fx := setupTestIndex(t)
+	ctx := context.Background()
 
-	// Neither --db nor --pack.
-	if _, _, err := openEngine("", ""); err == nil {
-		t.Fatal("expected error when neither --db nor --pack is given")
+	// None of --db, --pack, --remote.
+	if _, _, err := openEngine(ctx, "", "", "", ""); err == nil {
+		t.Fatal("expected error when none of --db, --pack, --remote is given")
 	}
 
 	// Both --db and --pack.
-	if _, _, err := openEngine(fx.dbDir, fx.packPath); err == nil {
+	if _, _, err := openEngine(ctx, fx.dbDir, fx.packPath, "", ""); err == nil {
 		t.Fatal("expected error when both --db and --pack are given")
 	}
 
+	// Both --db and --remote.
+	if _, _, err := openEngine(ctx, fx.dbDir, "", "https://math.treedb.dev/release/manifest.json", ""); err == nil {
+		t.Fatal("expected error when both --db and --remote are given")
+	}
+
+	// Both --pack and --remote.
+	if _, _, err := openEngine(ctx, "", fx.packPath, "https://math.treedb.dev/release/manifest.json", ""); err == nil {
+		t.Fatal("expected error when both --pack and --remote are given")
+	}
+
 	// Nonexistent --db directory.
-	if _, _, err := openEngine(filepath.Join(t.TempDir(), "does-not-exist"), ""); err == nil {
+	if _, _, err := openEngine(ctx, filepath.Join(t.TempDir(), "does-not-exist"), "", "", ""); err == nil {
 		t.Fatal("expected error when --db does not exist")
 	}
 
@@ -163,12 +179,12 @@ func TestOpenEngine_Errors(t *testing.T) {
 	if err := os.WriteFile(regularFile, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := openEngine(regularFile, ""); err == nil {
+	if _, _, err := openEngine(ctx, regularFile, "", "", ""); err == nil {
 		t.Fatal("expected error when --db is a regular file")
 	}
 
 	// Nonexistent --pack archive.
-	if _, _, err := openEngine("", filepath.Join(t.TempDir(), "missing.tar.gz")); err == nil {
+	if _, _, err := openEngine(ctx, "", filepath.Join(t.TempDir(), "missing.tar.gz"), "", ""); err == nil {
 		t.Fatal("expected error when --pack does not exist")
 	}
 }
@@ -468,6 +484,155 @@ func TestCLI_DetailSubcommands(t *testing.T) {
 	}
 }
 
+func TestCLI_RemoteAndMCPSubcommand(t *testing.T) {
+	fx := setupTestIndex(t)
+
+	const mountPrefix = "/subpath/release/"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, mountPrefix) {
+			http.NotFound(w, r)
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, mountPrefix)
+		http.ServeFile(w, r, filepath.Join(fx.outDir, filepath.FromSlash(rel)))
+	}))
+	defer srv.Close()
+
+	manifestURL := srv.URL + mountPrefix + "manifest.json"
+	cacheDir := filepath.Join(t.TempDir(), "remote-cache")
+
+	// 1. query --remote
+	var out, errBuf bytes.Buffer
+	if err := run([]string{"query", "--remote", manifestURL, "--cache-dir", cacheDir, "--q", "bialgebra"}, &out, &errBuf); err != nil {
+		t.Fatalf("query --remote failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	var qRes searchdb.SearchResult
+	if err := json.Unmarshal(out.Bytes(), &qRes); err != nil {
+		t.Fatalf("unmarshal query --remote: %v", err)
+	}
+	if qRes.Total == 0 || qRes.Hits[0].Short != "LieBialgebra" {
+		t.Fatalf("unexpected query --remote result: %+v", qRes)
+	}
+
+	// 2. stats --remote
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"stats", "--remote", manifestURL, "--cache-dir", cacheDir}, &out, &errBuf); err != nil {
+		t.Fatalf("stats --remote failed: %v", err)
+	}
+	var statsRes searchdb.StatsResult
+	if err := json.Unmarshal(out.Bytes(), &statsRes); err != nil {
+		t.Fatalf("unmarshal stats --remote: %v", err)
+	}
+	if statsRes.Manifest.TotalDecls != fx.manifest.TotalDecls {
+		t.Fatalf("stats --remote mismatch: got %d want %d", statsRes.Manifest.TotalDecls, fx.manifest.TotalDecls)
+	}
+
+	// 3. module --remote & author --remote
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"module", "--remote", manifestURL, "--cache-dir", cacheDir, "--name", "PaperLib.Algebra.Lie.Bialgebra"}, &out, &errBuf); err != nil {
+		t.Fatalf("module --remote failed: %v", err)
+	}
+	var modRes searchdb.ModuleResult
+	if err := json.Unmarshal(out.Bytes(), &modRes); err != nil || len(modRes.Decls) != 3 {
+		t.Fatalf("unexpected module --remote result: %+v (err=%v)", modRes, err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if err := run([]string{"author", "--remote", manifestURL, "--cache-dir", cacheDir, "--norm", "ikuya kaneko"}, &out, &errBuf); err != nil {
+		t.Fatalf("author --remote failed: %v", err)
+	}
+	var authorRes searchdb.AuthorDetailResult
+	if err := json.Unmarshal(out.Bytes(), &authorRes); err != nil || authorRes.Author.Norm != "ikuya kaneko" {
+		t.Fatalf("unexpected author --remote result: %+v (err=%v)", authorRes, err)
+	}
+
+	// 4. Mutual exclusivity checks
+	if err := run([]string{"query", "--db", fx.dbDir, "--remote", manifestURL}, &out, &errBuf); err == nil {
+		t.Fatal("expected error when both --db and --remote are passed to query")
+	}
+	if err := runWithStdin([]string{"mcp", "--db", fx.dbDir, "--remote", manifestURL}, strings.NewReader(""), &out, &errBuf); err == nil {
+		t.Fatal("expected error when both --db and --remote are passed to mcp")
+	}
+
+	// 5. mcp --remote stdio session
+	mcpInput := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":"q1","method":"tools/call","params":{"name":"frontier_math_search","arguments":{"q":"bialgebra","limit":5}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"frontier_math_stats","arguments":{}}}`,
+	}, "\n") + "\n"
+
+	out.Reset()
+	errBuf.Reset()
+	if err := runWithStdin([]string{"mcp", "--remote", manifestURL, "--cache-dir", cacheDir}, strings.NewReader(mcpInput), &out, &errBuf); err != nil {
+		t.Fatalf("mcp --remote failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 JSON-RPC response lines from mcp --remote, got %d:\n%s", len(lines), out.String())
+	}
+	var mcpSearchResp struct {
+		ID     json.RawMessage `json:"id"`
+		Result struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &mcpSearchResp); err != nil {
+		t.Fatalf("unmarshal mcp search response: %v\nraw=%s", err, lines[1])
+	}
+	if string(mcpSearchResp.ID) != `"q1"` || mcpSearchResp.Result.IsError || len(mcpSearchResp.Result.Content) != 1 {
+		t.Fatalf("unexpected mcp search response: %+v", mcpSearchResp)
+	}
+	var mcpSearch searchdb.SearchResult
+	if err := json.Unmarshal([]byte(mcpSearchResp.Result.Content[0].Text), &mcpSearch); err != nil {
+		t.Fatalf("unmarshal mcp search payload: %v", err)
+	}
+	if mcpSearch.Total == 0 || mcpSearch.Hits[0].Short != "LieBialgebra" {
+		t.Fatalf("expected LieBialgebra in mcp search result, got %+v", mcpSearch)
+	}
+
+	var mcpStatsResp struct {
+		ID     json.RawMessage `json:"id"`
+		Result struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &mcpStatsResp); err != nil {
+		t.Fatalf("unmarshal mcp stats response: %v\nraw=%s", err, lines[2])
+	}
+	if string(mcpStatsResp.ID) != "2" || mcpStatsResp.Result.IsError || len(mcpStatsResp.Result.Content) != 1 {
+		t.Fatalf("unexpected mcp stats response: %+v", mcpStatsResp)
+	}
+	var mcpStats searchdb.StatsResult
+	if err := json.Unmarshal([]byte(mcpStatsResp.Result.Content[0].Text), &mcpStats); err != nil {
+		t.Fatalf("unmarshal mcp stats payload: %v", err)
+	}
+	if mcpStats.Manifest.TotalDecls != fx.manifest.TotalDecls {
+		t.Fatalf("unexpected mcp stats total_decls=%d want=%d", mcpStats.Manifest.TotalDecls, fx.manifest.TotalDecls)
+	}
+
+	// 6. mcp --db stdio session
+	out.Reset()
+	errBuf.Reset()
+	if err := runWithStdin([]string{"mcp", "--db", fx.dbDir}, strings.NewReader(`{"jsonrpc":"2.0","id":"p","method":"ping"}`+"\n"), &out, &errBuf); err != nil {
+		t.Fatalf("mcp --db failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"id":"p"`) {
+		t.Fatalf("unexpected mcp --db ping output: %s", out.String())
+	}
+}
+
 func TestSkillMD_StaticContract(t *testing.T) {
 	skillPath := filepath.Join("..", "..", "web", "SKILL.md")
 	raw, err := os.ReadFile(skillPath)
@@ -504,21 +669,33 @@ func TestSkillMD_StaticContract(t *testing.T) {
 		t.Fatalf("SKILL.md must use @main (or local build), not @latest")
 	}
 
-	// 5. Static CLI contract: every treedb-index command in fenced code blocks
+	// 5. Streaming MCP & --remote documentation contract.
+	if !strings.Contains(content, "treedb-index mcp --remote https://math.treedb.dev/release/manifest.json") {
+		t.Fatalf("SKILL.md must document 'treedb-index mcp --remote https://math.treedb.dev/release/manifest.json'")
+	}
+	if !strings.Contains(content, `"mcpServers"`) || !strings.Contains(content, `"frontier-math-treedb"`) {
+		t.Fatalf("SKILL.md must include mcp_config.json snippet for frontier-math-treedb")
+	}
+
+	// 6. Static CLI contract: every treedb-index command in fenced code blocks
 	// must reference only supported subcommands and flags.
 	allowedFlags := map[string]map[string]bool{
+		"mcp": {
+			"--remote": true, "--db": true, "--pack": true, "--cache-dir": true,
+		},
 		"query": {
-			"--db": true, "--pack": true, "--q": true, "--lab": true, "--repo": true,
+			"--db": true, "--pack": true, "--remote": true, "--cache-dir": true,
+			"--q": true, "--lab": true, "--repo": true,
 			"--area": true, "--subarea": true, "--kind": true, "--mega": true,
 			"--carriers": true, "--corrections": true, "--semantic": true,
 			"--sort": true, "--limit": true, "--offset": true,
 		},
-		"decl":    {"--db": true, "--pack": true, "--id": true},
-		"module":  {"--db": true, "--pack": true, "--name": true},
-		"paper":   {"--db": true, "--pack": true, "--id": true, "--limit": true},
-		"authors": {"--db": true, "--pack": true, "--q": true, "--limit": true, "--offset": true},
-		"author":  {"--db": true, "--pack": true, "--norm": true},
-		"stats":   {"--db": true, "--pack": true},
+		"decl":    {"--db": true, "--pack": true, "--remote": true, "--cache-dir": true, "--id": true},
+		"module":  {"--db": true, "--pack": true, "--remote": true, "--cache-dir": true, "--name": true},
+		"paper":   {"--db": true, "--pack": true, "--remote": true, "--cache-dir": true, "--id": true, "--limit": true},
+		"authors": {"--db": true, "--pack": true, "--remote": true, "--cache-dir": true, "--q": true, "--limit": true, "--offset": true},
+		"author":  {"--db": true, "--pack": true, "--remote": true, "--cache-dir": true, "--norm": true},
+		"stats":   {"--db": true, "--pack": true, "--remote": true, "--cache-dir": true},
 		"verify":  {"--pack": true, "--max-pack-mb": true},
 		"build": {
 			"--repo": true, "--sources-json": true, "--out": true, "--work-dir": true,

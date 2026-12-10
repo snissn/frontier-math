@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/snissn/frontier-math/tools/internal/remotestore"
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
 )
 
@@ -33,6 +35,10 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	return runWithStdin(args, os.Stdin, stdout, stderr)
+}
+
+func runWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		usage(stderr)
 		return errors.New("subcommand is required")
@@ -58,6 +64,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runAuthor(args[1:], stdout, stderr)
 	case "stats":
 		return runStats(args[1:], stdout, stderr)
+	case "mcp":
+		return runMCP(args[1:], stdin, stdout, stderr)
 	case "-h", "--help", "help":
 		usage(stderr)
 		return nil
@@ -71,28 +79,60 @@ func usage(w io.Writer) {
   treedb-index build        --repo <dir> --out <dir> [--sources-json <file>] [--work-dir <dir>] [--commit <sha>] [--max-pack-mb 750] [--max-decls-per-file 0] [--semantic-docs-out <file>] [--no-pack]
   treedb-index embed-import --work-dir <dir> --vocab-bin <file> --docs-bin <file> [--model <name>] [--out <dir>] [--max-pack-mb 750]
   treedb-index verify       --pack <tar.gz> [--max-pack-mb 750]
-  treedb-index query        (--db <dir> | --pack <tar.gz>) [--q <query>] [--lab <lab>] [--repo <repo>] [--area <area>] [--subarea <subarea>] [--kind <kind>] [--mega] [--carriers] [--corrections] [--semantic] [--sort relevance|name|area] [--limit 25] [--offset 0]
-  treedb-index decl         (--db <dir> | --pack <tar.gz>) --id <uint32>
-  treedb-index module       (--db <dir> | --pack <tar.gz>) --name <module>
-  treedb-index paper        (--db <dir> | --pack <tar.gz>) --id <paperID> [--limit 60]
-  treedb-index authors      (--db <dir> | --pack <tar.gz>) [--q <query>] [--limit 60] [--offset 0]
-  treedb-index author       (--db <dir> | --pack <tar.gz>) --norm <norm>
-  treedb-index stats        (--db <dir> | --pack <tar.gz>)`)
+  treedb-index mcp          [--remote <manifest-url> | --db <dir> | --pack <tar.gz>] [--cache-dir <dir>]
+  treedb-index query        (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] [--q <query>] [--lab <lab>] [--repo <repo>] [--area <area>] [--subarea <subarea>] [--kind <kind>] [--mega] [--carriers] [--corrections] [--semantic] [--sort relevance|name|area] [--limit 25] [--offset 0]
+  treedb-index decl         (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] --id <uint32>
+  treedb-index module       (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] --name <module>
+  treedb-index paper        (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] --id <paperID> [--limit 60]
+  treedb-index authors      (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] [--q <query>] [--limit 60] [--offset 0]
+  treedb-index author       (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>] --norm <norm>
+  treedb-index stats        (--db <dir> | --pack <tar.gz> | --remote <manifest-url>) [--cache-dir <dir>]`)
 }
 
-// openEngine opens a read-only TreeDB Engine from either an unpacked directory
-// (--db) or a compressed release pack (--pack). Exactly one must be specified.
-// The returned cleanup function closes the engine and removes any temporary
-// unpack directory created for --pack.
-func openEngine(dbDir, packPath string) (*searchdb.Engine, func(), error) {
+// openEngine opens a read-only TreeDB Engine from an unpacked directory (--db),
+// a compressed release pack (--pack), or a static HTTP Range manifest (--remote).
+// Exactly one source must be specified. The returned cleanup function closes the
+// engine and removes any temporary unpack directory created for --pack.
+func openEngine(ctx context.Context, dbDir, packPath, remoteURL, cacheDir string) (*searchdb.Engine, func(), error) {
 	dbDir = strings.TrimSpace(dbDir)
 	packPath = strings.TrimSpace(packPath)
-	if dbDir != "" && packPath != "" {
-		return nil, nil, errors.New("specify only one of --db or --pack, not both")
+	remoteURL = strings.TrimSpace(remoteURL)
+	cacheDir = strings.TrimSpace(cacheDir)
+
+	setCount := 0
+	if dbDir != "" {
+		setCount++
 	}
-	if dbDir == "" && packPath == "" {
-		return nil, nil, errors.New("either --db or --pack is required")
+	if packPath != "" {
+		setCount++
 	}
+	if remoteURL != "" {
+		setCount++
+	}
+	if setCount > 1 {
+		return nil, nil, errors.New("specify only one of --db, --pack, or --remote")
+	}
+	if setCount == 0 {
+		return nil, nil, errors.New("one of --db, --pack, or --remote is required")
+	}
+
+	if remoteURL != "" {
+		eng, err := remotestore.OpenEngine(ctx, remotestore.OpenOptions{
+			ManifestURL: remoteURL,
+			CacheDir:    cacheDir,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("open remote TreeDB %q: %w", remoteURL, err)
+		}
+		var once sync.Once
+		cleanup := func() {
+			once.Do(func() {
+				_ = eng.Close()
+			})
+		}
+		return eng, cleanup, nil
+	}
+
 	if dbDir != "" {
 		st, err := os.Stat(dbDir)
 		if err != nil {
@@ -365,8 +405,10 @@ func runVerify(args []string, stdout, stderr io.Writer) error {
 func runQuery(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("query", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack)")
-	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db)")
+	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack and --remote)")
+	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db and --remote)")
+	remoteURL := fs.String("remote", "", "manifest.json URL for zero-download HTTP Range streaming (mutually exclusive with --db and --pack)")
+	cacheDir := fs.String("cache-dir", "", "optional cache directory for --remote metadata and Range blocks")
 	q := fs.String("q", "", "search query string")
 	lab := fs.String("lab", "", "filter by source lab")
 	repo := fs.String("repo", "", "filter by repository slug")
@@ -390,7 +432,7 @@ func runQuery(args []string, stdout, stderr io.Writer) error {
 		return errors.New("--subarea requires --area")
 	}
 
-	eng, cleanup, err := openEngine(*dbDir, *packPath)
+	eng, cleanup, err := openEngine(context.Background(), *dbDir, *packPath, *remoteURL, *cacheDir)
 	if err != nil {
 		return err
 	}
@@ -420,8 +462,10 @@ func runQuery(args []string, stdout, stderr io.Writer) error {
 func runDecl(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("decl", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack)")
-	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db)")
+	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack and --remote)")
+	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db and --remote)")
+	remoteURL := fs.String("remote", "", "manifest.json URL for zero-download HTTP Range streaming (mutually exclusive with --db and --pack)")
+	cacheDir := fs.String("cache-dir", "", "optional cache directory for --remote metadata and Range blocks")
 	idStr := fs.String("id", "", "positive uint32 declaration ID")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -434,7 +478,7 @@ func runDecl(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	eng, cleanup, err := openEngine(*dbDir, *packPath)
+	eng, cleanup, err := openEngine(context.Background(), *dbDir, *packPath, *remoteURL, *cacheDir)
 	if err != nil {
 		return err
 	}
@@ -450,8 +494,10 @@ func runDecl(args []string, stdout, stderr io.Writer) error {
 func runModule(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("module", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack)")
-	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db)")
+	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack and --remote)")
+	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db and --remote)")
+	remoteURL := fs.String("remote", "", "manifest.json URL for zero-download HTTP Range streaming (mutually exclusive with --db and --pack)")
+	cacheDir := fs.String("cache-dir", "", "optional cache directory for --remote metadata and Range blocks")
 	modName := fs.String("name", "", "Lean module name")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -464,7 +510,7 @@ func runModule(args []string, stdout, stderr io.Writer) error {
 		return errors.New("--name is required")
 	}
 
-	eng, cleanup, err := openEngine(*dbDir, *packPath)
+	eng, cleanup, err := openEngine(context.Background(), *dbDir, *packPath, *remoteURL, *cacheDir)
 	if err != nil {
 		return err
 	}
@@ -483,8 +529,10 @@ func runModule(args []string, stdout, stderr io.Writer) error {
 func runPaper(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("paper", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack)")
-	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db)")
+	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack and --remote)")
+	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db and --remote)")
+	remoteURL := fs.String("remote", "", "manifest.json URL for zero-download HTTP Range streaming (mutually exclusive with --db and --pack)")
+	cacheDir := fs.String("cache-dir", "", "optional cache directory for --remote metadata and Range blocks")
 	paperID := fs.String("id", "", "paper identifier (e.g. p_...)")
 	limit := fs.Int("limit", 60, "maximum declarations to return")
 	if err := fs.Parse(args); err != nil {
@@ -498,7 +546,7 @@ func runPaper(args []string, stdout, stderr io.Writer) error {
 		return errors.New("--id is required")
 	}
 
-	eng, cleanup, err := openEngine(*dbDir, *packPath)
+	eng, cleanup, err := openEngine(context.Background(), *dbDir, *packPath, *remoteURL, *cacheDir)
 	if err != nil {
 		return err
 	}
@@ -514,8 +562,10 @@ func runPaper(args []string, stdout, stderr io.Writer) error {
 func runAuthors(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("authors", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack)")
-	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db)")
+	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack and --remote)")
+	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db and --remote)")
+	remoteURL := fs.String("remote", "", "manifest.json URL for zero-download HTTP Range streaming (mutually exclusive with --db and --pack)")
+	cacheDir := fs.String("cache-dir", "", "optional cache directory for --remote metadata and Range blocks")
 	q := fs.String("q", "", "optional case-insensitive substring filter over author name or top areas")
 	limit := fs.Int("limit", 60, "maximum authors to return")
 	offset := fs.Int("offset", 0, "pagination offset")
@@ -526,7 +576,7 @@ func runAuthors(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	eng, cleanup, err := openEngine(*dbDir, *packPath)
+	eng, cleanup, err := openEngine(context.Background(), *dbDir, *packPath, *remoteURL, *cacheDir)
 	if err != nil {
 		return err
 	}
@@ -542,8 +592,10 @@ func runAuthors(args []string, stdout, stderr io.Writer) error {
 func runAuthor(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("author", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack)")
-	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db)")
+	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack and --remote)")
+	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db and --remote)")
+	remoteURL := fs.String("remote", "", "manifest.json URL for zero-download HTTP Range streaming (mutually exclusive with --db and --pack)")
+	cacheDir := fs.String("cache-dir", "", "optional cache directory for --remote metadata and Range blocks")
 	norm := fs.String("norm", "", "normalized author name (e.g. 'ikuya kaneko')")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -556,7 +608,7 @@ func runAuthor(args []string, stdout, stderr io.Writer) error {
 		return errors.New("--norm is required")
 	}
 
-	eng, cleanup, err := openEngine(*dbDir, *packPath)
+	eng, cleanup, err := openEngine(context.Background(), *dbDir, *packPath, *remoteURL, *cacheDir)
 	if err != nil {
 		return err
 	}
@@ -572,8 +624,10 @@ func runAuthor(args []string, stdout, stderr io.Writer) error {
 func runStats(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("stats", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack)")
-	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db)")
+	dbDir := fs.String("db", "", "path to unpacked TreeDB directory (mutually exclusive with --pack and --remote)")
+	packPath := fs.String("pack", "", "path to formal-papers-treedb.tar.gz (mutually exclusive with --db and --remote)")
+	remoteURL := fs.String("remote", "", "manifest.json URL for zero-download HTTP Range streaming (mutually exclusive with --db and --pack)")
+	cacheDir := fs.String("cache-dir", "", "optional cache directory for --remote metadata and Range blocks")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -581,7 +635,7 @@ func runStats(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	eng, cleanup, err := openEngine(*dbDir, *packPath)
+	eng, cleanup, err := openEngine(context.Background(), *dbDir, *packPath, *remoteURL, *cacheDir)
 	if err != nil {
 		return err
 	}
