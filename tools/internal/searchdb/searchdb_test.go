@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,12 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/snissn/frontier-math/tools/internal/leanparse"
 	"github.com/snissn/gomap/TreeDB/iterator"
 	"github.com/snissn/gomap/TreeDB/readonly"
 )
@@ -1848,6 +1851,502 @@ func TestBuildAuthorsIndex_FiltersAmbiguousSurnamesAndIncludesLabs(t *testing.T)
 		if got.Name != want.name || len(got.Papers) != want.papers {
 			t.Fatalf("org %q mismatch: got name=%q papers=%d, want name=%q papers=%d",
 				want.norm, got.Name, len(got.Papers), want.name, want.papers)
+		}
+	}
+}
+
+func TestStructuredIDTokenization_QueryDeclAndSearch(t *testing.T) {
+	// 1. TokenizeQuery canonicalization and AND-intersection-safe URL/prefix masking.
+	queryCases := []struct {
+		q    string
+		want []string
+	}{
+		{"A069972", []string{"a069972"}},
+		{"a069972", []string{"a069972"}},
+		{"https://oeis.org/A069972", []string{"a069972"}},
+		{"http://oeis.org/a069972", []string{"a069972"}},
+		{"oeis:A069972", []string{"a069972"}},
+		{"arXiv:2305.12345", []string{"arxiv:2305.12345"}},
+		{"arXiv:2305.12345v2", []string{"arxiv:2305.12345"}},
+		{"https://arxiv.org/abs/2305.12345v2", []string{"arxiv:2305.12345"}},
+		{"https://arxiv.org/pdf/2305.12345v2.pdf", []string{"arxiv:2305.12345"}},
+		{"https://arxiv.org/html/2305.12345v1", []string{"arxiv:2305.12345"}},
+		{"2305.12345", []string{"arxiv:2305.12345"}},
+		{"2305.12345v3", []string{"arxiv:2305.12345"}},
+		{"0704.0001", []string{"arxiv:0704.0001"}},
+		{"10.1090/s0002-9947-1999-1234567-8", []string{"doi:10.1090/s0002-9947-1999-1234567-8"}},
+		{"https://doi.org/10.1090/S0002-9947-1999-1234567-8", []string{"doi:10.1090/s0002-9947-1999-1234567-8"}},
+		{"http://dx.doi.org/10.1090/S0002-9947-1999-1234567-8.", []string{"doi:10.1090/s0002-9947-1999-1234567-8"}},
+		{"doi:10.1090/S0002-9947-1999-1234567-8,", []string{"doi:10.1090/s0002-9947-1999-1234567-8"}},
+		{"lambert A069972", []string{"lambert", "a069972"}},
+		{"lambert https://arxiv.org/abs/2305.12345v2", []string{"lambert", "arxiv:2305.12345"}},
+	}
+	for _, tc := range queryCases {
+		got := TokenizeQuery(tc.q)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("TokenizeQuery(%q) = %v, want %v", tc.q, got, tc.want)
+		}
+	}
+
+	// Invalid arXiv-like numbers must not emit arxiv: tokens.
+	for _, bad := range []string{"0612.1234", "2313.12345", "2300.12345", "2305.123456", "1.2305.12345", "2305.12345.6"} {
+		for _, tok := range TokenizeQuery(bad) {
+			if strings.HasPrefix(tok, "arxiv:") {
+				t.Errorf("TokenizeQuery(%q) unexpectedly emitted arXiv token %q", bad, tok)
+			}
+		}
+	}
+
+	// 2. Indexing priority: structured IDs survive even when Authors/Title/Doc exceed MaxTokensPerDecl (36).
+	verboseWords := make([]string, 0, 50)
+	for i := 1; i <= 50; i++ {
+		verboseWords = append(verboseWords, fmt.Sprintf("verboseword%02d", i))
+	}
+	verboseText := strings.Join(verboseWords, " ")
+	decl := &DeclRecord{
+		Name:  "PaperLib.NumberTheory.lambert_identity",
+		Short: "lambert_identity",
+		Kind:  "theorem",
+		Doc:   verboseText + " relates to OEIS A069972",
+		URL:   "https://github.com/google-deepmind/formal-papers/blob/0123456789abcdef0123456789abcdef01234567/arxiv/2401.54321/Main.lean#L10",
+		Refs: []leanparse.Ref{{
+			Authors: verboseText,
+			Title:   verboseText,
+			DOI:     "10.1090/S0002-9947-1999-1234567-8",
+			URL:     "https://arxiv.org/abs/2305.12345v2",
+		}},
+	}
+	extraRefs := []leanparse.Ref{{
+		DOI: "10.1007/ExtraRef-99",
+		URL: "https://oeis.org/A000045",
+	}}
+	toks := TokenizeDeclWithExtraRefs(decl, extraRefs)
+	for _, wantTok := range []string{
+		"a069972",
+		"doi:10.1090/s0002-9947-1999-1234567-8",
+		"arxiv:2305.12345",
+		"doi:10.1007/extraref-99",
+		"a000045",
+		"arxiv:2401.54321",
+	} {
+		if !slices.Contains(toks, wantTok) {
+			t.Fatalf("TokenizeDeclWithExtraRefs missing prioritized structured ID %q; got %v", wantTok, toks)
+		}
+	}
+
+	// 3. End-to-end BuildIndex + Engine.Search across all OEIS, arXiv, DOI, and mixed queries.
+	repo := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("scripts/canonical_l2_taxonomy.json", `{"schema_version":1,"areas":{"NumberTheory":{}}}`)
+	mustWrite("PaperLib/NumberTheory/QSeries/Lambert.lean", `module
+namespace PaperLib.NumberTheory.QSeries
+
+/-- Lambert series expansion matching OEIS A069972. -/
+theorem lambert_qseries_identity (n : Nat) : n = n := rfl
+
+end PaperLib.NumberTheory.QSeries
+`)
+	mustWrite("annotations/PaperLib/NumberTheory/QSeries/Lambert.jsonl",
+		`{"relation":"exactMatch","object":[{"location":{"module":"PaperLib.NumberTheory.QSeries.Lambert","declaration":"NumberTheory.QSeries.lambert_qseries_identity"}}],"subject":[{"uri":"https://arxiv.org/abs/2305.12345v2","citation":{"title":"Lambert Series and Theta Identities","author":[{"family":"Ramanujan","given":"S."}],"issued":{"date-parts":[[2023]]},"DOI":"10.1090/S0002-9947-1999-1234567-8"}}]}
+`)
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	if _, err := BuildIndex(BuildOptions{
+		RepoDir:   repo,
+		WorkDir:   workDir,
+		CommitSHA: "abcdef0123456789abcdef0123456789abcdef01",
+		Workers:   2,
+	}); err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+
+	eng, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	searchQueries := []string{
+		"A069972",
+		"a069972",
+		"https://oeis.org/A069972",
+		"oeis:A069972",
+		"arXiv:2305.12345",
+		"https://arxiv.org/abs/2305.12345v2",
+		"https://arxiv.org/pdf/2305.12345v2.pdf",
+		"2305.12345",
+		"10.1090/s0002-9947-1999-1234567-8",
+		"https://doi.org/10.1090/S0002-9947-1999-1234567-8",
+		"lambert A069972",
+	}
+	for _, q := range searchQueries {
+		res, err := eng.Search(SearchQuery{Q: q})
+		if err != nil {
+			t.Fatalf("Search(%q): %v", q, err)
+		}
+		if res.Total != 1 || len(res.Hits) != 1 || res.Hits[0].Short != "lambert_qseries_identity" {
+			t.Fatalf("Search(%q) expected 1 hit lambert_qseries_identity, got total=%d hits=%+v", q, res.Total, res.Hits)
+		}
+	}
+}
+
+func TestStructuredIDTokenization_CommitSHANoFalsePositiveOEIS(t *testing.T) {
+	// Unit checks: lowercase hex SHAs containing a123456 at start, middle, end, or 7-char short SHA.
+	for _, sha := range []string{
+		"a1234567890abcdef01234567890abcdef012345",
+		"0123456789abcdefa1234567890abcdef0123456",
+		"0123456789abcdef0123456789abcdef0a123456",
+		"a123456",
+	} {
+		rec := &DeclRecord{
+			Name:  "PaperLib.Algebra.dummy_thm",
+			Short: "dummy_thm",
+			Kind:  "theorem",
+			URL:   fmt.Sprintf("https://github.com/google-deepmind/formal-papers/blob/%s/PaperLib/Algebra/Dummy.lean#L5", sha),
+		}
+		toks := TokenizeDecl(rec)
+		if slices.Contains(toks, "a123456") {
+			t.Fatalf("CommitSHA %q in URL falsely emitted OEIS token a123456: %v", sha, toks)
+		}
+	}
+
+	// End-to-end search check with a 40-char CommitSHA containing a123456.
+	repo := t.TempDir()
+	leanFile := filepath.Join(repo, "PaperLib", "Algebra", "Dummy.lean")
+	if err := os.MkdirAll(filepath.Dir(leanFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leanFile, []byte("module\ntheorem dummy_thm (x : Nat) : x = x := rfl\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(t.TempDir(), "work")
+	if _, err := BuildIndex(BuildOptions{
+		RepoDir:   repo,
+		WorkDir:   workDir,
+		CommitSHA: "deadbeef0011223344556677889900a123456789",
+		Workers:   1,
+	}); err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+
+	eng, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	for _, q := range []string{"A123456", "a123456"} {
+		res, err := eng.Search(SearchQuery{Q: q})
+		if err != nil {
+			t.Fatalf("Search(%q): %v", q, err)
+		}
+		if res.Total != 0 || len(res.Hits) != 0 {
+			t.Fatalf("Search(%q) falsely matched CommitSHA URL: total=%d hits=%+v", q, res.Total, res.Hits)
+		}
+	}
+}
+
+func TestTruncationMetadata_UnlimitedOverrideAndMultiFileModule(t *testing.T) {
+	mustWrite := func(root, rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Source 1: inherits global MaxDeclsPerFile = 3.
+	// - Helper.lean has 8 defs -> truncated (3 kept, FileTotalDecls=8, FileTruncated=true).
+	// - Small.lean has 2 lemmas -> not truncated (2 kept, FileTotalDecls=0, FileTruncated=false).
+	// - SharedMod.lean has 8 defs -> truncated (3 kept, FileTotalDecls=8, FileTruncated=true).
+	cappedRepo := t.TempDir()
+	var eightDefs strings.Builder
+	eightDefs.WriteString("module\n")
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&eightDefs, "def capped_def_%d (n : Nat) : Nat := n\n", i)
+	}
+	mustWrite(cappedRepo, "SharedMod.lean", eightDefs.String())
+	mustWrite(cappedRepo, "Small.lean", "module\nlemma small_one (n : Nat) : n = n := rfl\nlemma small_two (n : Nat) : n = n := rfl\n")
+
+	// Source 2: explicit MaxDeclsPerFile = -1 overrides global cap 3.
+	// - SharedMod.lean has 5 defs -> NOT truncated (all 5 kept).
+	unlimitedRepo := t.TempDir()
+	var fiveDefs strings.Builder
+	fiveDefs.WriteString("module\n")
+	for i := 1; i <= 5; i++ {
+		fmt.Fprintf(&fiveDefs, "def unlimited_def_%d (n : Nat) : Nat := n\n", i)
+	}
+	mustWrite(unlimitedRepo, "SharedMod.lean", fiveDefs.String())
+
+	// Source 3: custom cap MaxDeclsPerFile = 25.
+	customRepo := t.TempDir()
+	mustWrite(customRepo, "Custom.lean", "module\ntheorem custom_thm (n : Nat) : n = n := rfl\n")
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	manifest, err := BuildIndex(BuildOptions{
+		WorkDir:         workDir,
+		MaxDeclsPerFile: 3,
+		Workers:         2,
+		Sources: []SourceSpec{
+			{
+				ID:        "capped-repo",
+				Lab:       "LabA",
+				Repo:      "org/capped-repo",
+				Branch:    "main",
+				CommitSHA: "1111111111111111111111111111111111111111",
+				Mode:      "axiom-paper",
+				Dir:       cappedRepo,
+			},
+			{
+				ID:              "unlimited-repo",
+				Lab:             "LabB",
+				Repo:            "org/unlimited-repo",
+				Branch:          "main",
+				CommitSHA:       "2222222222222222222222222222222222222222",
+				Mode:            "axiom-paper",
+				Dir:             unlimitedRepo,
+				MaxDeclsPerFile: -1,
+			},
+			{
+				ID:              "custom-repo",
+				Lab:             "LabC",
+				Repo:            "org/custom-repo",
+				Branch:          "main",
+				CommitSHA:       "3333333333333333333333333333333333333333",
+				Mode:            "axiom-paper",
+				Dir:             customRepo,
+				MaxDeclsPerFile: 25,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+
+	// Verify Manifest.MaxDeclsPerFile and RepoSummary.MaxDeclsPerFile.
+	if manifest.MaxDeclsPerFile != 3 {
+		t.Fatalf("expected Manifest.MaxDeclsPerFile=3, got %d", manifest.MaxDeclsPerFile)
+	}
+	capByID := make(map[string]int, len(manifest.Repos))
+	for _, r := range manifest.Repos {
+		capByID[r.ID] = r.MaxDeclsPerFile
+	}
+	if capByID["capped-repo"] != 3 || capByID["unlimited-repo"] != -1 || capByID["custom-repo"] != 25 {
+		t.Fatalf("unexpected RepoSummary.MaxDeclsPerFile map: %+v", capByID)
+	}
+
+	eng, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// 1. Non-truncated Small module omits FileTruncated/FileTotalDecls on DeclRecord JSON,
+	//    while ModuleResult reports FileTruncated=false, FileTotalDecls=2, and stripped FileURL.
+	smallMod, err := eng.Module("Small")
+	if err != nil {
+		t.Fatalf("Module(Small): %v", err)
+	}
+	if len(smallMod.Decls) != 2 || smallMod.FileTruncated || smallMod.FileTotalDecls != 2 {
+		t.Fatalf("unexpected Small ModuleResult: truncated=%v total=%d len=%d", smallMod.FileTruncated, smallMod.FileTotalDecls, len(smallMod.Decls))
+	}
+	wantSmallURL := "https://github.com/org/capped-repo/blob/1111111111111111111111111111111111111111/Small.lean"
+	if smallMod.FileURL != wantSmallURL {
+		t.Fatalf("Small FileURL=%q, want %q", smallMod.FileURL, wantSmallURL)
+	}
+	for _, d := range smallMod.Decls {
+		if d.FileTruncated || d.FileTotalDecls != 0 {
+			t.Fatalf("non-truncated DeclRecord should leave truncation fields zero: %+v", d)
+		}
+		raw, err := json.Marshal(d)
+		if err != nil {
+			t.Fatalf("json.Marshal(non-truncated decl): %v", err)
+		}
+		if strings.Contains(string(raw), "file_truncated") || strings.Contains(string(raw), "file_total_decls") {
+			t.Fatalf("non-truncated DeclRecord JSON must omit truncation fields: %s", string(raw))
+		}
+	}
+
+	// 2. SharedMod spans two distinct (Repo, File) pairs:
+	//    capped-repo (3 kept of 8 -> FileTruncated=true, FileTotalDecls=8)
+	//    unlimited-repo (all 5 kept via -1 override -> FileTruncated=false, FileTotalDecls=0).
+	sharedMod, err := eng.Module("SharedMod")
+	if err != nil {
+		t.Fatalf("Module(SharedMod): %v", err)
+	}
+	if len(sharedMod.Decls) != 8 { // 3 from capped-repo + 5 from unlimited-repo
+		t.Fatalf("expected 8 indexed decls in SharedMod (3 capped + 5 unlimited), got %d", len(sharedMod.Decls))
+	}
+	if !sharedMod.FileTruncated {
+		t.Fatalf("expected SharedMod.FileTruncated=true")
+	}
+	if sharedMod.FileTotalDecls != 13 { // 8 (from capped-repo) + 5 (from unlimited-repo)
+		t.Fatalf("expected SharedMod.FileTotalDecls=13 (8+5), got %d", sharedMod.FileTotalDecls)
+	}
+	wantSharedURL := "https://github.com/org/capped-repo/blob/1111111111111111111111111111111111111111/SharedMod.lean"
+	if sharedMod.FileURL != wantSharedURL {
+		t.Fatalf("SharedMod.FileURL=%q, want %q", sharedMod.FileURL, wantSharedURL)
+	}
+	var cappedCount, unlimitedCount int
+	for _, d := range sharedMod.Decls {
+		switch d.Repo {
+		case "org/capped-repo":
+			cappedCount++
+			if !d.FileTruncated || d.FileTotalDecls != 8 {
+				t.Fatalf("capped-repo decl should have FileTruncated=true FileTotalDecls=8, got %+v", d)
+			}
+		case "org/unlimited-repo":
+			unlimitedCount++
+			if d.FileTruncated || d.FileTotalDecls != 0 {
+				t.Fatalf("unlimited-repo decl (-1 override) should not be truncated, got %+v", d)
+			}
+		}
+	}
+	if cappedCount != 3 || unlimitedCount != 5 {
+		t.Fatalf("expected 3 capped + 5 unlimited decls, got %d + %d", cappedCount, unlimitedCount)
+	}
+
+	// 3. Global unlimited (MaxDeclsPerFile=0) omits max_decls_per_file from Manifest & RepoSummary JSON.
+	workUnlimited := filepath.Join(t.TempDir(), "work_unlimited")
+	mUnlimited, err := BuildIndex(BuildOptions{
+		WorkDir: workUnlimited,
+		Workers: 1,
+		Sources: []SourceSpec{{
+			ID:   "custom-repo",
+			Lab:  "LabC",
+			Repo: "org/custom-repo",
+			Mode: "axiom-paper",
+			Dir:  customRepo,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("BuildIndex(unlimited): %v", err)
+	}
+	mRaw, err := json.Marshal(mUnlimited)
+	if err != nil {
+		t.Fatalf("json.Marshal(manifest): %v", err)
+	}
+	if strings.Contains(string(mRaw), "max_decls_per_file") {
+		t.Fatalf("expected max_decls_per_file omitted when global unlimited, got: %s", string(mRaw))
+	}
+}
+
+func TestCommitPinnedGitHubURLs_AllSourceModes(t *testing.T) {
+	mustWrite := func(root, rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. deepmind-paperlib
+	dmPaperlib := t.TempDir()
+	mustWrite(dmPaperlib, "scripts/canonical_l2_taxonomy.json", `{"schema_version":1,"areas":{"Algebra":{}}}`)
+	mustWrite(dmPaperlib, "PaperLib/Algebra/Pin.lean", "module\ntheorem paperlib_pin_thm (n : Nat) : n = n := rfl\n")
+
+	// 2. openai-math
+	oaiDir := t.TempDir()
+	mustWrite(oaiDir, "CONTENTS.md", `<table><tbody><tr><td>**1. Number Theory**</td></tr></tbody><tbody><tr><td>[Pinned OpenAI Manuscript](preprints/001.pdf)<br>An abstract about prime numbers.</td></tr></tbody></table>`)
+	mustWrite(oaiDir, "lean/PinOAI.lean", "module\ntheorem oai_pin_thm (n : Nat) : n = n := rfl\n")
+
+	// 3. anthropic-projects
+	anthDir := t.TempDir()
+	mustWrite(anthDir, "proj1/README.md", "# Anthropic Pinned Project\n\nA self-contained Lean formalization overview.\n")
+	mustWrite(anthDir, "proj1/PinAnth.lean", "module\ntheorem anth_pin_thm (n : Nat) : n = n := rfl\n")
+
+	// 4. deepmind-era-papers
+	eraDir := t.TempDir()
+	mustWrite(eraDir, "arxiv/2501.00001/README.md", "# DeepMind Era Pinned Paper\n\nFormalization overview for era paper.\n")
+	mustWrite(eraDir, "arxiv/2501.00001/Main.lean", "module\ntheorem era_pin_thm (n : Nat) : n = n := rfl\n")
+
+	// 5. axiom-paper (default mode)
+	axiomDir := t.TempDir()
+	mustWrite(axiomDir, "README.md", "# Axiom Pinned Paper\n\nAxiom formalization overview.\n")
+	mustWrite(axiomDir, "PinAxiom.lean", "module\ntheorem axiom_pin_thm (n : Nat) : n = n := rfl\n")
+
+	// 6. Empty CommitSHA falls back to Branch ("develop").
+	fallbackDir := t.TempDir()
+	mustWrite(fallbackDir, "README.md", "# Fallback Branch Paper\n\nOverview for branch fallback.\n")
+	mustWrite(fallbackDir, "PinFallback.lean", "module\ntheorem fallback_pin_thm (n : Nat) : n = n := rfl\n")
+
+	const (
+		shaPaperlib = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"
+		shaOAI      = "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"
+		shaAnth     = "cccc3333cccc3333cccc3333cccc3333cccc3333"
+		shaEra      = "dddd4444dddd4444dddd4444dddd4444dddd4444"
+		shaAxiom    = "eeee5555eeee5555eeee5555eeee5555eeee5555"
+	)
+
+	workDir := filepath.Join(t.TempDir(), "work")
+	if _, err := BuildIndex(BuildOptions{
+		WorkDir: workDir,
+		Workers: 2,
+		Sources: []SourceSpec{
+			{ID: "dm-paperlib", Lab: "Google DeepMind", Repo: "google-deepmind/formal-papers", Branch: "main", CommitSHA: shaPaperlib, Mode: "deepmind-paperlib", Dir: dmPaperlib},
+			{ID: "oai-math", Lab: "OpenAI", Repo: "openai/math", Branch: "main", CommitSHA: shaOAI, Mode: "openai-math", Dir: oaiDir},
+			{ID: "anth-math", Lab: "Anthropic", Repo: "anthropics/formal-math", Branch: "main", CommitSHA: shaAnth, Mode: "anthropic-projects", Dir: anthDir},
+			{ID: "dm-era", Lab: "Google DeepMind", Repo: "google-deepmind/formal-papers-2025", Branch: "main", CommitSHA: shaEra, Mode: "deepmind-era-papers", Dir: eraDir},
+			{ID: "axiom-p", Lab: "Axiom", Repo: "AxiomMath/pinned-paper", Branch: "main", CommitSHA: shaAxiom, Mode: "axiom-paper", Dir: axiomDir},
+			{ID: "fallback-p", Lab: "Fallback", Repo: "org/fallback-paper", Branch: "develop", CommitSHA: "", Mode: "axiom-paper", Dir: fallbackDir},
+		},
+	}); err != nil {
+		t.Fatalf("BuildIndex: %v", err)
+	}
+
+	eng, err := OpenEngine(workDir)
+	if err != nil {
+		t.Fatalf("OpenEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	browse, err := eng.Search(SearchQuery{Limit: 50})
+	if err != nil {
+		t.Fatalf("Search(browse): %v", err)
+	}
+	urlByShort := make(map[string]string, len(browse.Hits))
+	for _, h := range browse.Hits {
+		urlByShort[h.Short] = h.URL
+	}
+
+	wantSubstrings := map[string]string{
+		"paperlib_pin_thm":          "https://github.com/google-deepmind/formal-papers/blob/" + shaPaperlib + "/PaperLib/Algebra/Pin.lean#L",
+		"Pinned OpenAI Manuscript":  "https://github.com/openai/math/blob/" + shaOAI + "/preprints/001.pdf",
+		"oai_pin_thm":               "https://github.com/openai/math/blob/" + shaOAI + "/lean/PinOAI.lean#L",
+		"Anthropic Pinned Project":  "https://github.com/anthropics/formal-math/blob/" + shaAnth + "/proj1/README.md",
+		"anth_pin_thm":              "https://github.com/anthropics/formal-math/blob/" + shaAnth + "/proj1/PinAnth.lean#L",
+		"DeepMind Era Pinned Paper": "https://github.com/google-deepmind/formal-papers-2025/blob/" + shaEra + "/arxiv/2501.00001/README.md",
+		"era_pin_thm":               "https://github.com/google-deepmind/formal-papers-2025/blob/" + shaEra + "/arxiv/2501.00001/Main.lean#L",
+		"Axiom Pinned Paper":        "https://github.com/AxiomMath/pinned-paper/blob/" + shaAxiom + "/README.md",
+		"axiom_pin_thm":             "https://github.com/AxiomMath/pinned-paper/blob/" + shaAxiom + "/PinAxiom.lean#L",
+		"Fallback Branch Paper":     "https://github.com/org/fallback-paper/blob/develop/README.md",
+		"fallback_pin_thm":          "https://github.com/org/fallback-paper/blob/develop/PinFallback.lean#L",
+	}
+	for short, wantPrefix := range wantSubstrings {
+		got, ok := urlByShort[short]
+		if !ok {
+			t.Fatalf("missing indexed decl %q; available shorts: %v", short, urlByShort)
+		}
+		if !strings.HasPrefix(got, wantPrefix) {
+			t.Errorf("URL for %q = %q, want prefix %q", short, got, wantPrefix)
+		}
+		if strings.Contains(got, "/blob/main/") {
+			t.Errorf("URL for %q unexpectedly contains mutable /blob/main/: %q", short, got)
 		}
 	}
 }

@@ -1091,13 +1091,57 @@ func (e *Engine) Module(module string) (ModuleResult, error) {
 		return ModuleResult{}, err
 	}
 	file := ""
+	fileURL := ""
+	fileTruncated := false
+	fileTotalDecls := 0
 	if len(decls) > 0 {
 		file = decls[0].File
+		for _, d := range decls {
+			if d.URL != "" {
+				if idx := strings.IndexByte(d.URL, '#'); idx >= 0 {
+					fileURL = d.URL[:idx]
+				} else {
+					fileURL = d.URL
+				}
+				break
+			}
+		}
+		type fileKey struct {
+			repo string
+			file string
+		}
+		type fileStat struct {
+			maxTotal int
+			count    int
+		}
+		stats := make(map[fileKey]fileStat, 2)
+		for _, d := range decls {
+			if d.FileTruncated {
+				fileTruncated = true
+			}
+			fk := fileKey{repo: d.Repo, file: d.File}
+			st := stats[fk]
+			st.count++
+			if d.FileTotalDecls > st.maxTotal {
+				st.maxTotal = d.FileTotalDecls
+			}
+			stats[fk] = st
+		}
+		for _, st := range stats {
+			if st.maxTotal > st.count {
+				fileTotalDecls += st.maxTotal
+			} else {
+				fileTotalDecls += st.count
+			}
+		}
 	}
 	return ModuleResult{
-		Module: module,
-		File:   file,
-		Decls:  decls,
+		Module:         module,
+		File:           file,
+		FileURL:        fileURL,
+		FileTotalDecls: fileTotalDecls,
+		FileTruncated:  fileTruncated,
+		Decls:          decls,
 	}, nil
 }
 

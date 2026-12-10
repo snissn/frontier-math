@@ -91,11 +91,21 @@ func ParseFile(absPath, relPath string, tax *Taxonomy, ann *AnnotationIndex) ([]
 // only for the kept declarations while preserving original declaration line
 // boundaries from the full file.
 func ParseFileSelect(absPath, relPath string, tax *Taxonomy, ann *AnnotationIndex, selectFn func([]Decl) []Decl) ([]Decl, error) {
+	kept, _, err := ParseFileSelectWithCount(absPath, relPath, tax, ann, selectFn)
+	return kept, err
+}
+
+// ParseFileSelectWithCount reads and parses a single Lean 4 file, optionally
+// filtering declarations via selectFn before extracting proof-body identifier
+// references only for the kept declarations while preserving original
+// declaration line boundaries from the full file, and returns (kept, totalBeforeSelect, err).
+func ParseFileSelectWithCount(absPath, relPath string, tax *Taxonomy, ann *AnnotationIndex, selectFn func([]Decl) []Decl) ([]Decl, int, error) {
 	data, err := os.ReadFile(absPath)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return ParseSourceSelect(string(data), relPath, tax, ann, selectFn), nil
+	kept, total := ParseSourceSelectWithCount(string(data), relPath, tax, ann, selectFn)
+	return kept, total, nil
 }
 
 // ParseSource parses Lean 4 source text without regexes.
@@ -109,14 +119,24 @@ func ParseSource(src, relPath string, tax *Taxonomy, ann *AnnotationIndex) []Dec
 // choose kept declarations, and populates BodyRefs only on the kept declarations
 // using the original declaration line boundaries.
 func ParseSourceSelect(src, relPath string, tax *Taxonomy, ann *AnnotationIndex, selectFn func([]Decl) []Decl) []Decl {
+	kept, _ := ParseSourceSelectWithCount(src, relPath, tax, ann, selectFn)
+	return kept
+}
+
+// ParseSourceSelectWithCount parses Lean 4 source text, applies selectFn (if
+// non-nil) to choose kept declarations, populates BodyRefs only on the kept
+// declarations using the original declaration line boundaries, and returns
+// (kept, totalBeforeSelect).
+func ParseSourceSelectWithCount(src, relPath string, tax *Taxonomy, ann *AnnotationIndex, selectFn func([]Decl) []Decl) ([]Decl, int) {
 	lines, allDecls := parseSourceDecls(src, relPath, tax, ann)
+	total := len(allDecls)
 	if selectFn == nil {
 		populateBodyRefs(lines, allDecls)
-		return allDecls
+		return allDecls, total
 	}
 	kept := selectFn(allDecls)
 	populateBodyRefsWithSpans(lines, allDecls, kept)
-	return kept
+	return kept, total
 }
 
 func parseSourceDecls(src, relPath string, tax *Taxonomy, ann *AnnotationIndex) ([]string, []Decl) {

@@ -8,6 +8,7 @@
       "repo": "google-deepmind/formal-papers",
       "branch": "main",
       "mode": "deepmind-paperlib",
+      "max_decls_per_file": 25,
       "description": "PaperLib Lean 4 formalizations of mathematical and computer science papers"
     },
     {

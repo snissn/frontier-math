@@ -157,7 +157,7 @@ def main():
                 "mode": mode,
                 "description": r.get("description") or "",
             }
-            if max_decls:
+            if max_decls is not None and max_decls != 0:
                 entry["max_decls_per_file"] = max_decls
             sources.append(entry)
 

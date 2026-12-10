@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/snissn/frontier-math/tools/internal/leanparse"
 )
@@ -53,15 +54,16 @@ type RemoteSegmentMeta struct {
 // RepoSummary summarizes a single upstream frontier AI lab repository included
 // in the unified multi-repo index.
 type RepoSummary struct {
-	ID          string `json:"id"`
-	Lab         string `json:"lab"`
-	Repo        string `json:"repo"`
-	Branch      string `json:"branch,omitempty"`
-	CommitSHA   string `json:"commit_sha,omitempty"`
-	Description string `json:"description,omitempty"`
-	Decls       int    `json:"decls"`
-	Files       int    `json:"files"`
-	Manuscripts int    `json:"manuscripts,omitempty"`
+	ID              string `json:"id"`
+	Lab             string `json:"lab"`
+	Repo            string `json:"repo"`
+	Branch          string `json:"branch,omitempty"`
+	CommitSHA       string `json:"commit_sha,omitempty"`
+	Description     string `json:"description,omitempty"`
+	Decls           int    `json:"decls"`
+	Files           int    `json:"files"`
+	Manuscripts     int    `json:"manuscripts,omitempty"`
+	MaxDeclsPerFile int    `json:"max_decls_per_file,omitempty"`
 }
 
 // Manifest describes a built TreeDB pack and its indexed corpus statistics.
@@ -80,6 +82,7 @@ type Manifest struct {
 	IndexDBBytes     int64               `json:"index_db_bytes,omitempty"`
 	TotalFiles       int                 `json:"total_files"`
 	TotalDecls       int                 `json:"total_decls"`
+	MaxDeclsPerFile  int                 `json:"max_decls_per_file,omitempty"`
 	MegatheoremCount int                 `json:"megatheorem_count"`
 	AnnotatedCount   int                 `json:"annotated_count"`
 	CorrectionCount  int                 `json:"correction_count,omitempty"`
@@ -109,6 +112,8 @@ type DeclRecord struct {
 	Lab            string          `json:"lab,omitempty"`
 	Repo           string          `json:"repo,omitempty"`
 	URL            string          `json:"url,omitempty"`
+	FileTotalDecls int             `json:"file_total_decls,omitempty"`
+	FileTruncated  bool            `json:"file_truncated,omitempty"`
 	Refs           []leanparse.Ref `json:"refs,omitempty"`
 }
 
@@ -159,9 +164,12 @@ type StatsResult struct {
 
 // ModuleResult is returned by Engine.Module.
 type ModuleResult struct {
-	Module string       `json:"module"`
-	File   string       `json:"file"`
-	Decls  []DeclRecord `json:"decls"`
+	Module         string       `json:"module"`
+	File           string       `json:"file"`
+	FileURL        string       `json:"file_url,omitempty"`
+	FileTotalDecls int          `json:"file_total_decls,omitempty"`
+	FileTruncated  bool         `json:"file_truncated,omitempty"`
+	Decls          []DeclRecord `json:"decls"`
 }
 
 // SubareaSummary summarizes a canonical L2 subarea inside an AreaAtlasEntry.
@@ -727,6 +735,9 @@ var stopwords = map[string]bool{
 // TokenizeQuery splits a user query into normalized lowercase search tokens,
 // applying the same stopword filter used during indexing so Lean identifiers
 // containing stopwords (e.g. `foo_iff_bar`, `mem_of_eq`) match reliably.
+// Structured OEIS/arXiv/DOI identifiers (including full URLs and prefixes) are
+// extracted and masked into single canonical tokens before running identifier
+// splitting on the remaining text so AND-intersection never fails on URL noise.
 func TokenizeQuery(q string) []string {
 	var out []string
 	var fallback []string
@@ -744,8 +755,27 @@ func TokenizeQuery(q string) []string {
 			out = append(out, tok)
 		}
 	}
-	for _, raw := range splitIdentifierText(q) {
-		add(strings.ToLower(raw))
+	matches := extractStructuredIDsWithSpans(q, true)
+	if len(matches) == 0 {
+		for _, raw := range splitIdentifierText(q) {
+			add(strings.ToLower(raw))
+		}
+	} else {
+		pos := 0
+		for _, m := range matches {
+			if m.start > pos {
+				for _, raw := range splitIdentifierText(q[pos:m.start]) {
+					add(strings.ToLower(raw))
+				}
+			}
+			add(m.token)
+			pos = m.end
+		}
+		if pos < len(q) {
+			for _, raw := range splitIdentifierText(q[pos:]) {
+				add(strings.ToLower(raw))
+			}
+		}
 	}
 	if len(out) == 0 {
 		return fallback
@@ -783,6 +813,38 @@ func TokenizeDeclWithExtraRefs(d *DeclRecord, extraRefs []leanparse.Ref) []strin
 		tokens = append(tokens, tok)
 		return len(tokens) < maxTokens
 	}
+	addID := func(tok string) bool {
+		if len(tokens) >= maxTokens {
+			return false
+		}
+		if len(tok) < 2 || len(tok) > 128 {
+			return true
+		}
+		if _, ok := seen[tok]; ok {
+			return true
+		}
+		seen[tok] = struct{}{}
+		tokens = append(tokens, tok)
+		return len(tokens) < maxTokens
+	}
+	addStructuredIDs := func(s string) bool {
+		if s == "" {
+			return len(tokens) < maxTokens
+		}
+		for _, tok := range extractStructuredIDTokens(s, false) {
+			if !addID(tok) {
+				return false
+			}
+			if strings.HasPrefix(tok, "doi:10.48550/arxiv.") {
+				if canonID, _, ok := parseArXivCore(tok, len("doi:10.48550/arxiv.")); ok {
+					if !addID("arxiv:" + canonID) {
+						return false
+					}
+				}
+			}
+		}
+		return len(tokens) < maxTokens
+	}
 	addText := func(s string) bool {
 		if s == "" {
 			return len(tokens) < maxTokens
@@ -800,11 +862,34 @@ func TokenizeDeclWithExtraRefs(d *DeclRecord, extraRefs []leanparse.Ref) []strin
 		return len(tokens) < maxTokens
 	}
 
-	// Priority order: short name, full name, refs (authors/title/year), extraRefs, area/subarea/module, doc, sig.
+	// Priority order: short name, full name, structured IDs (OEIS/arXiv/DOI),
+	// refs (authors/title/year), extraRefs, area/subarea/module, doc, sig.
 	if !addText(d.Short) {
 		return tokens
 	}
 	if !addText(d.Name) {
+		return tokens
+	}
+	if !addStructuredIDs(d.Doc) {
+		return tokens
+	}
+	for _, r := range d.Refs {
+		if !addStructuredIDs(r.DOI) {
+			return tokens
+		}
+		if !addStructuredIDs(r.URL) {
+			return tokens
+		}
+	}
+	for _, r := range extraRefs {
+		if !addStructuredIDs(r.DOI) {
+			return tokens
+		}
+		if !addStructuredIDs(r.URL) {
+			return tokens
+		}
+	}
+	if !addStructuredIDs(d.URL) {
 		return tokens
 	}
 	for _, r := range d.Refs {
@@ -906,4 +991,336 @@ func splitCamelCase(s string) []string {
 		parts = append(parts, string(runes[start:]))
 	}
 	return parts
+}
+
+type structuredIDMatch struct {
+	start int
+	end   int
+	token string
+}
+
+// extractStructuredIDTokens scans s in a single zero-regex pass and returns
+// canonical lowercase structured identifier tokens:
+//   - OEIS:  `a<6 digits>`
+//   - arXiv: `arxiv:<YYMM>.<NNNN[N]>` (version suffix stripped, YY in 07..99, MM in 01..12)
+//   - DOI:   `doi:10.<4-9 digits>/<suffix>` (trailing `.,;:)"]'` stripped)
+//
+// When allowLowerBareOEIS is false (indexing mode), bare OEIS IDs require
+// word boundaries AND uppercase `'A'` so lowercase hex CommitSHA strings never
+// emit false OEIS tokens. When true (query mode), bare `[Aa]\d{6}` is accepted.
+func extractStructuredIDTokens(s string, allowLowerBareOEIS bool) []string {
+	matches := extractStructuredIDsWithSpans(s, allowLowerBareOEIS)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]string, len(matches))
+	for i, m := range matches {
+		out[i] = m.token
+	}
+	return out
+}
+
+func extractStructuredIDsWithSpans(s string, allowLowerBareOEIS bool) []structuredIDMatch {
+	if len(s) < 7 {
+		return nil
+	}
+	var matches []structuredIDMatch
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x80 || !isStructuredIDStartByte(c) {
+			i++
+			continue
+		}
+		if !hasWordBoundaryBefore(s, i) {
+			i++
+			continue
+		}
+		if m, ok := matchStructuredIDAt(s, i, allowLowerBareOEIS); ok {
+			matches = append(matches, m)
+			i = m.end
+			continue
+		}
+		i++
+	}
+	return matches
+}
+
+func isStructuredIDStartByte(c byte) bool {
+	return (c >= '0' && c <= '9') ||
+		c == 'h' || c == 'H' ||
+		c == 'o' || c == 'O' ||
+		c == 'a' || c == 'A' ||
+		c == 'd' || c == 'D'
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return isASCIIAlpha(b) || isASCIIDigit(b)
+}
+
+func hasWordBoundaryBefore(s string, i int) bool {
+	if i <= 0 {
+		return true
+	}
+	if s[i-1] < 0x80 {
+		return !isASCIIAlphaNum(s[i-1])
+	}
+	r, _ := utf8.DecodeLastRuneInString(s[:i])
+	return !(unicode.IsLetter(r) || unicode.IsDigit(r))
+}
+
+func hasWordBoundaryAfter(s string, j int) bool {
+	if j >= len(s) {
+		return true
+	}
+	if s[j] < 0x80 {
+		return !isASCIIAlphaNum(s[j])
+	}
+	r, _ := utf8.DecodeRuneInString(s[j:])
+	return !(unicode.IsLetter(r) || unicode.IsDigit(r))
+}
+
+func hasFoldPrefix(s string, i int, lowerPrefix string) bool {
+	if i+len(lowerPrefix) > len(s) {
+		return false
+	}
+	for k := 0; k < len(lowerPrefix); k++ {
+		c := s[i+k]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerPrefix[k] {
+			return false
+		}
+	}
+	return true
+}
+
+func parseOEISDigits(s string, pos int, allowLower bool) (string, int, bool) {
+	if pos+7 > len(s) {
+		return "", 0, false
+	}
+	if s[pos] != 'A' && !(allowLower && s[pos] == 'a') {
+		return "", 0, false
+	}
+	for k := pos + 1; k < pos+7; k++ {
+		if !isASCIIDigit(s[k]) {
+			return "", 0, false
+		}
+	}
+	if !hasWordBoundaryAfter(s, pos+7) {
+		return "", 0, false
+	}
+	return "a" + s[pos+1:pos+7], pos + 7, true
+}
+
+func parseArXivCore(s string, pos int) (string, int, bool) {
+	if pos+9 > len(s) {
+		return "", 0, false
+	}
+	if !isASCIIDigit(s[pos]) || !isASCIIDigit(s[pos+1]) ||
+		!isASCIIDigit(s[pos+2]) || !isASCIIDigit(s[pos+3]) ||
+		s[pos+4] != '.' {
+		return "", 0, false
+	}
+	yy := int(s[pos]-'0')*10 + int(s[pos+1]-'0')
+	mm := int(s[pos+2]-'0')*10 + int(s[pos+3]-'0')
+	if yy < 7 || yy > 99 || mm < 1 || mm > 12 {
+		return "", 0, false
+	}
+	for k := pos + 5; k < pos+9; k++ {
+		if !isASCIIDigit(s[k]) {
+			return "", 0, false
+		}
+	}
+	idEnd := pos + 9
+	if idEnd < len(s) && isASCIIDigit(s[idEnd]) {
+		idEnd++
+	}
+	if idEnd < len(s) && isASCIIDigit(s[idEnd]) {
+		return "", 0, false
+	}
+	end := idEnd
+	if end+1 < len(s) && (s[end] == 'v' || s[end] == 'V') && isASCIIDigit(s[end+1]) {
+		vEnd := end + 2
+		for vEnd < len(s) && isASCIIDigit(s[vEnd]) {
+			vEnd++
+		}
+		end = vEnd
+	}
+	if !hasWordBoundaryAfter(s, end) {
+		return "", 0, false
+	}
+	return s[pos:idEnd], end, true
+}
+
+func isDOISuffixStop(b byte) bool {
+	if b <= ' ' || b == 0x7f {
+		return true
+	}
+	switch b {
+	case '<', '>', '"', '`', '{', '}':
+		return true
+	default:
+		return false
+	}
+}
+
+func parseDOICore(s string, pos int) (string, int, bool) {
+	if pos+8 > len(s) || s[pos] != '1' || s[pos+1] != '0' || s[pos+2] != '.' {
+		return "", 0, false
+	}
+	p := pos + 3
+	for p < len(s) && isASCIIDigit(s[p]) {
+		p++
+	}
+	regDigits := p - (pos + 3)
+	if regDigits < 4 || regDigits > 9 {
+		return "", 0, false
+	}
+	if p >= len(s) || s[p] != '/' {
+		return "", 0, false
+	}
+	suffixStart := p + 1
+	rawEnd := suffixStart
+	for rawEnd < len(s) && !isDOISuffixStop(s[rawEnd]) {
+		rawEnd++
+	}
+	trimEnd := rawEnd
+	for trimEnd > suffixStart {
+		switch s[trimEnd-1] {
+		case '.', ',', ';', ':', ')', '"', ']', '\'':
+			trimEnd--
+			continue
+		}
+		break
+	}
+	if trimEnd <= suffixStart || trimEnd-pos > 120 {
+		return "", 0, false
+	}
+	return strings.ToLower(s[pos:trimEnd]), trimEnd, true
+}
+
+func matchStructuredIDAt(s string, i int, allowLowerBareOEIS bool) (structuredIDMatch, bool) {
+	c := s[i]
+
+	// 1. Full URLs: https?://(www.)?(oeis.org|arxiv.org|doi.org|dx.doi.org)/...
+	if c == 'h' || c == 'H' {
+		p := -1
+		if hasFoldPrefix(s, i, "https://") {
+			p = i + 8
+		} else if hasFoldPrefix(s, i, "http://") {
+			p = i + 7
+		}
+		if p >= 0 {
+			if hasFoldPrefix(s, p, "www.") {
+				p += 4
+			}
+			switch {
+			case hasFoldPrefix(s, p, "oeis.org/"):
+				q := p + len("oeis.org/")
+				if tok, end, ok := parseOEISDigits(s, q, true); ok {
+					if end < len(s) && s[end] == '/' && hasWordBoundaryAfter(s, end+1) {
+						end++
+					}
+					return structuredIDMatch{start: i, end: end, token: tok}, true
+				}
+			case hasFoldPrefix(s, p, "arxiv.org/"):
+				q := p + len("arxiv.org/")
+				switch {
+				case hasFoldPrefix(s, q, "abs/"):
+					q += 4
+				case hasFoldPrefix(s, q, "pdf/"):
+					q += 4
+				case hasFoldPrefix(s, q, "html/"):
+					q += 5
+				default:
+					return structuredIDMatch{}, false
+				}
+				if canonID, end, ok := parseArXivCore(s, q); ok {
+					if hasFoldPrefix(s, end, ".pdf") && hasWordBoundaryAfter(s, end+4) {
+						end += 4
+					}
+					if end < len(s) && s[end] == '/' && hasWordBoundaryAfter(s, end+1) {
+						end++
+					}
+					return structuredIDMatch{start: i, end: end, token: "arxiv:" + canonID}, true
+				}
+			case hasFoldPrefix(s, p, "doi.org/"):
+				q := p + len("doi.org/")
+				if canonDOI, end, ok := parseDOICore(s, q); ok {
+					return structuredIDMatch{start: i, end: end, token: "doi:" + canonDOI}, true
+				}
+			case hasFoldPrefix(s, p, "dx.doi.org/"):
+				q := p + len("dx.doi.org/")
+				if canonDOI, end, ok := parseDOICore(s, q); ok {
+					return structuredIDMatch{start: i, end: end, token: "doi:" + canonDOI}, true
+				}
+			}
+		}
+		return structuredIDMatch{}, false
+	}
+
+	// 2. Prefixed forms: oeis:, arxiv:, doi:
+	if (c == 'o' || c == 'O') && hasFoldPrefix(s, i, "oeis:") {
+		q := i + 5
+		for q < len(s) && s[q] == ' ' {
+			q++
+		}
+		if tok, end, ok := parseOEISDigits(s, q, true); ok {
+			return structuredIDMatch{start: i, end: end, token: tok}, true
+		}
+		return structuredIDMatch{}, false
+	}
+	if (c == 'a' || c == 'A') && hasFoldPrefix(s, i, "arxiv:") {
+		q := i + 6
+		for q < len(s) && s[q] == ' ' {
+			q++
+		}
+		if canonID, end, ok := parseArXivCore(s, q); ok {
+			return structuredIDMatch{start: i, end: end, token: "arxiv:" + canonID}, true
+		}
+		return structuredIDMatch{}, false
+	}
+	if (c == 'd' || c == 'D') && hasFoldPrefix(s, i, "doi:") {
+		q := i + 4
+		for q < len(s) && s[q] == ' ' {
+			q++
+		}
+		if canonDOI, end, ok := parseDOICore(s, q); ok {
+			return structuredIDMatch{start: i, end: end, token: "doi:" + canonDOI}, true
+		}
+		return structuredIDMatch{}, false
+	}
+
+	// 3. Bare forms: DOI (before bare arXiv), bare arXiv, bare OEIS.
+	if isASCIIDigit(c) {
+		if !(i >= 2 && s[i-1] == '.' && isASCIIDigit(s[i-2])) {
+			if c == '1' {
+				if canonDOI, end, ok := parseDOICore(s, i); ok {
+					return structuredIDMatch{start: i, end: end, token: "doi:" + canonDOI}, true
+				}
+			}
+			if canonID, end, ok := parseArXivCore(s, i); ok {
+				if !(end+1 < len(s) && s[end] == '.' && isASCIIDigit(s[end+1])) {
+					return structuredIDMatch{start: i, end: end, token: "arxiv:" + canonID}, true
+				}
+			}
+		}
+		return structuredIDMatch{}, false
+	}
+
+	if c == 'A' || (allowLowerBareOEIS && c == 'a') {
+		if tok, end, ok := parseOEISDigits(s, i, allowLowerBareOEIS); ok {
+			return structuredIDMatch{start: i, end: end, token: tok}, true
+		}
+	}
+	return structuredIDMatch{}, false
 }

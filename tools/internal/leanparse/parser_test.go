@@ -325,3 +325,79 @@ func TestParseEraPaperDir_DefaultAndHumanAuthors(t *testing.T) {
 		t.Fatalf("expected human authors %q preserved, got meta=%q refs=%+v", wantAuthors, m2.AuthorsJoined, d2.Refs)
 	}
 }
+
+func TestParseSourceAndFileSelectWithCount(t *testing.T) {
+	src := `module
+namespace PaperLib.CountTest
+
+lemma first_kept (n : Nat) : n = n := by
+  have h := alpha_ref n
+  exact h
+
+lemma second_dropped (n : Nat) : n = n := by
+  have h := leaked_from_second n
+  exact h
+
+lemma third_dropped (n : Nat) : n = n := by
+  have h := leaked_from_third n
+  exact h
+
+theorem fourth_kept (n : Nat) : n = n := by
+  have h := first_kept n
+  exact h
+
+end PaperLib.CountTest
+`
+	// 1. selectFn == nil returns all decls and total == len(all).
+	allDecls, totalAll := ParseSourceSelectWithCount(src, "PaperLib/CountTest.lean", nil, nil, nil)
+	if totalAll != 4 || len(allDecls) != 4 {
+		t.Fatalf("expected (4, 4) with nil selectFn, got len=%d total=%d", len(allDecls), totalAll)
+	}
+
+	// 2. selectFn filtering 4 -> 2 returns total == 4 and preserves BodyRefs boundaries.
+	selectTwo := func(decls []Decl) []Decl {
+		var out []Decl
+		for _, d := range decls {
+			if d.Short == "first_kept" || d.Short == "fourth_kept" {
+				out = append(out, d)
+			}
+		}
+		return out
+	}
+	kept, total := ParseSourceSelectWithCount(src, "PaperLib/CountTest.lean", nil, nil, selectTwo)
+	if total != 4 || len(kept) != 2 {
+		t.Fatalf("expected (2, 4), got len=%d total=%d", len(kept), total)
+	}
+	if !slices.Contains(kept[0].BodyRefs, "alpha_ref") || slices.Contains(kept[0].BodyRefs, "leaked_from_second") {
+		t.Fatalf("first_kept BodyRefs unexpected: %v", kept[0].BodyRefs)
+	}
+	if !slices.Contains(kept[1].BodyRefs, "first_kept") || slices.Contains(kept[1].BodyRefs, "leaked_from_third") {
+		t.Fatalf("fourth_kept BodyRefs unexpected: %v", kept[1].BodyRefs)
+	}
+
+	// 3. ParseFileSelectWithCount matches ParseSourceSelectWithCount.
+	tmp := t.TempDir()
+	absPath := filepath.Join(tmp, "CountTest.lean")
+	if err := os.WriteFile(absPath, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fileKept, fileTotal, err := ParseFileSelectWithCount(absPath, "PaperLib/CountTest.lean", nil, nil, selectTwo)
+	if err != nil {
+		t.Fatalf("ParseFileSelectWithCount: %v", err)
+	}
+	if fileTotal != 4 || len(fileKept) != 2 {
+		t.Fatalf("ParseFileSelectWithCount expected (2, 4), got len=%d total=%d", len(fileKept), fileTotal)
+	}
+	compatKept, err := ParseFileSelect(absPath, "PaperLib/CountTest.lean", nil, nil, selectTwo)
+	if err != nil {
+		t.Fatalf("ParseFileSelect: %v", err)
+	}
+	if len(compatKept) != len(fileKept) || compatKept[0].Short != fileKept[0].Short || compatKept[1].Short != fileKept[1].Short {
+		t.Fatalf("ParseFileSelect mismatch vs ParseFileSelectWithCount: %+v vs %+v", compatKept, fileKept)
+	}
+
+	// 4. Missing file returns error and total == 0.
+	if _, missingTotal, err := ParseFileSelectWithCount(filepath.Join(tmp, "missing.lean"), "PaperLib/Missing.lean", nil, nil, nil); err == nil || missingTotal != 0 {
+		t.Fatalf("expected error and total=0 for missing file, got total=%d err=%v", missingTotal, err)
+	}
+}
