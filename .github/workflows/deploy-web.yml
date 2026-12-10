@@ -6,6 +6,7 @@ on:
     paths:
       - "web/**"
       - "tools/treedb-wasm/**"
+      - "scripts/render_skill_md.py"
       - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
 
@@ -142,6 +143,13 @@ jobs:
           print(f"[deploy-web] downloaded and verified {len(segments)} segments from {BASE_RELEASE}", file=sys.stderr)
           PY
           du -sh /tmp/site /tmp/site/release /tmp/site/wasm
+
+      - name: Render SKILL.md with live manifest counts
+        run: |
+          python3 scripts/render_skill_md.py \
+            --manifest /tmp/site/release/manifest.json \
+            --skill web/SKILL.md \
+            --out /tmp/site/SKILL.md
 
       - name: Configure Pages
         uses: actions/configure-pages@v5

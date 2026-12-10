@@ -30,7 +30,11 @@ jobs:
           go vet ./...
           GOOS=js GOARCH=wasm go vet ./treedb-wasm
           GOOS=js GOARCH=wasm go build -o /tmp/treedb.wasm ./treedb-wasm
-          go test ./...
+          go test -race ./...
+
+      - name: Run Python script tests
+        run: |
+          python3 -m unittest scripts/test_render_skill_md.py
 
       - name: Check web JavaScript syntax
         run: |
