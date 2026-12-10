@@ -87,9 +87,23 @@ jobs:
             --out /tmp/dist/data \
             --max-pack-mb 750
 
-      - name: Verify TreeDB pack
+      - name: Verify TreeDB pack & CLI smoke checks
         run: |
           /tmp/treedb-index verify --pack /tmp/dist/data/formal-papers-treedb.tar.gz --max-pack-mb 750
+          /tmp/treedb-index query --pack /tmp/dist/data/formal-papers-treedb.tar.gz --limit 3 >/tmp/smoke_pack.json
+          mkdir -p /tmp/smoke_db
+          tar -xzf /tmp/dist/data/formal-papers-treedb.tar.gz -C /tmp/smoke_db
+          /tmp/treedb-index query --db /tmp/smoke_db --limit 3 >/tmp/smoke_db.json
+          /tmp/treedb-index stats --db /tmp/smoke_db >/tmp/smoke_stats.json
+          python3 - <<'PY'
+          import json
+          for p in ("/tmp/smoke_pack.json", "/tmp/smoke_db.json"):
+              data = json.load(open(p, encoding="utf-8"))
+              assert data.get("total", 0) > 0 and len(data.get("hits", [])) > 0, f"empty query output in {p}"
+          stats = json.load(open("/tmp/smoke_stats.json", encoding="utf-8"))
+          assert stats.get("manifest", {}).get("total_decls", 0) > 0, "empty stats manifest"
+          PY
+          rm -rf /tmp/smoke_db /tmp/smoke_pack.json /tmp/smoke_db.json /tmp/smoke_stats.json
 
       - name: Build slim TreeDB/readonly WASM (~5.1 MiB raw / 1.4 MiB gzip)
         working-directory: tools
@@ -115,6 +129,10 @@ jobs:
           cp /tmp/dist/data/formal-papers-meta.tar.gz /tmp/site/release/
           cp -r /tmp/dist/data/segments /tmp/site/release/
           cp /tmp/dist/data/SHA256SUMS /tmp/site/release/
+          python3 scripts/render_skill_md.py \
+            --manifest /tmp/site/release/manifest.json \
+            --skill web/SKILL.md \
+            --out /tmp/site/SKILL.md
           du -sh /tmp/site /tmp/site/release /tmp/site/wasm
 
       - name: Publish rolling GitHub Release (treedb-index-latest)
