@@ -50,10 +50,11 @@ type fileTask struct {
 }
 
 type parsedFileResult struct {
-	srcIdx  int
-	relPath string
-	decls   []leanparse.Decl
-	err     error
+	srcIdx     int
+	relPath    string
+	decls      []leanparse.Decl
+	totalDecls int
+	err        error
 }
 
 const (
@@ -546,19 +547,30 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		})
 	}
 
+	urlRefs := make([]string, len(sources))
 	for i, src := range sources {
 		branch := src.Branch
 		if branch == "" {
 			branch = "main"
 		}
 		sources[i].Branch = branch
+		urlRef := strings.TrimSpace(src.CommitSHA)
+		if urlRef == "" {
+			urlRef = branch
+		}
+		urlRefs[i] = urlRef
+		effectiveCap := src.MaxDeclsPerFile
+		if effectiveCap == 0 {
+			effectiveCap = opts.MaxDeclsPerFile
+		}
 		repoSummaries[i] = RepoSummary{
-			ID:          src.ID,
-			Lab:         src.Lab,
-			Repo:        src.Repo,
-			Branch:      branch,
-			CommitSHA:   src.CommitSHA,
-			Description: src.Description,
+			ID:              src.ID,
+			Lab:             src.Lab,
+			Repo:            src.Repo,
+			Branch:          branch,
+			CommitSHA:       src.CommitSHA,
+			Description:     src.Description,
+			MaxDeclsPerFile: effectiveCap,
 		}
 		if src.Dir == "" {
 			continue
@@ -570,7 +582,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			}
 		case "openai-math":
 			// 1. Parse all 736 manuscripts from CONTENTS.md (with PDF URLs & abstracts).
-			ms, err := leanparse.ParseOpenAIContents(filepath.Join(src.Dir, "CONTENTS.md"), src.Repo, branch)
+			ms, err := leanparse.ParseOpenAIContents(filepath.Join(src.Dir, "CONTENTS.md"), src.Repo, urlRef)
 			if err != nil {
 				return nil, fmt.Errorf("parse %s CONTENTS.md: %w", src.Repo, err)
 			}
@@ -592,7 +604,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 					continue
 				}
 				projDir := filepath.Join(src.Dir, e.Name())
-				if d := leanparse.ParseProjectReadme(projDir, e.Name(), src.Repo, branch, src.Lab, e.Name(), ""); d != nil {
+				if d := leanparse.ParseProjectReadme(projDir, e.Name(), src.Repo, urlRef, src.Lab, e.Name(), ""); d != nil {
 					extraDecls = append(extraDecls, extraDeclTask{srcIdx: i, decl: *d})
 					repoSummaries[i].Manuscripts++
 				}
@@ -614,7 +626,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 					}
 					pDir := filepath.Join(bDir, e.Name())
 					relPref := bucket + "/" + e.Name()
-					if d, meta := leanparse.ParseEraPaperDir(pDir, relPref, src.Repo, branch, src.Lab, e.Name()); d != nil {
+					if d, meta := leanparse.ParseEraPaperDir(pDir, relPref, src.Repo, urlRef, src.Lab, e.Name()); d != nil {
 						extraDecls = append(extraDecls, extraDeclTask{srcIdx: i, decl: *d})
 						repoSummaries[i].Manuscripts++
 						if meta != nil {
@@ -629,7 +641,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 			}
 		default: // axiom-paper or generic Lean/TeX paper repo
 			fallbackTitle := filepath.Base(src.Repo)
-			if d := leanparse.ParseProjectReadme(src.Dir, "", src.Repo, branch, src.Lab, fallbackTitle, src.Description); d != nil {
+			if d := leanparse.ParseProjectReadme(src.Dir, "", src.Repo, urlRef, src.Lab, fallbackTitle, src.Description); d != nil {
 				extraDecls = append(extraDecls, extraDeclTask{srcIdx: i, decl: *d})
 				repoSummaries[i].Manuscripts++
 			}
@@ -816,7 +828,8 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 							return selectFileDecls(decls, maxPerFile)
 						}
 					}
-					decls, parseErr := leanparse.ParseFileSelect(ft.absPath, ft.relPath, tax, srcAnn, selectFn)
+					decls, totalDecls, parseErr := leanparse.ParseFileSelectWithCount(ft.absPath, ft.relPath, tax, srcAnn, selectFn)
+					urlRef := urlRefs[ft.srcIdx]
 					for di := range decls {
 						if decls[di].Lab == "" {
 							decls[di].Lab = src.Lab
@@ -825,17 +838,18 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 							decls[di].Repo = src.Repo
 						}
 						if decls[di].URL == "" && src.Repo != "" {
-							decls[di].URL = fmt.Sprintf("https://github.com/%s/blob/%s/%s#L%d", src.Repo, src.Branch, decls[di].File, decls[di].Line)
+							decls[di].URL = fmt.Sprintf("https://github.com/%s/blob/%s/%s#L%d", src.Repo, urlRef, decls[di].File, decls[di].Line)
 						}
 						if decls[di].Area == "" || decls[di].Area == "Misc" || decls[di].Area == "lean" || decls[di].Area == "OAI" || decls[di].Area == "Papers" {
 							decls[di].Area = leanparse.InferMathArea(decls[di].Name+" "+decls[di].File+" "+src.Description, decls[di].Doc)
 						}
 					}
 					results[localIdx] = parsedFileResult{
-						srcIdx:  ft.srcIdx,
-						relPath: ft.relPath,
-						decls:   decls,
-						err:     parseErr,
+						srcIdx:     ft.srcIdx,
+						relPath:    ft.relPath,
+						decls:      decls,
+						totalDecls: totalDecls,
+						err:        parseErr,
 					}
 				}
 			}()
@@ -869,6 +883,12 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 				if a, _ := tax.NormalizeAreaSubarea(r.relPath); a != "" {
 					areaFiles[a]++
 				}
+			}
+
+			fileTruncated := r.totalDecls > len(r.decls)
+			fileTotalDecls := 0
+			if fileTruncated {
+				fileTotalDecls = r.totalDecls
 			}
 
 			for _, d := range r.decls {
@@ -937,6 +957,8 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 					Lab:            d.Lab,
 					Repo:           d.Repo,
 					URL:            d.URL,
+					FileTotalDecls: fileTotalDecls,
+					FileTruncated:  fileTruncated,
 					Refs:           refs,
 				}
 				if rec.Lab != "" {
@@ -1758,6 +1780,7 @@ func BuildIndex(opts BuildOptions) (*Manifest, error) {
 		BuiltAt:          time.Now().UTC().Format(time.RFC3339),
 		TotalFiles:       totalFiles,
 		TotalDecls:       int(nextID),
+		MaxDeclsPerFile:  opts.MaxDeclsPerFile,
 		MegatheoremCount: megaCount,
 		AnnotatedCount:   annotatedCount,
 		CorrectionCount:  correctionCount,
