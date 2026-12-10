@@ -5,6 +5,8 @@ package remotestore
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -506,6 +508,8 @@ func TestBlockReader_ContentRangeValidationBounded200AndEOF(t *testing.T) {
 	for i := range payload {
 		payload[i] = byte((i * 31) & 0xff)
 	}
+	payloadSum := sha256.Sum256(payload)
+	payloadSHA := hex.EncodeToString(payloadSum[:])
 	const blockSize int64 = 64
 
 	t.Run("Content-Range total mismatch rejected without caching", func(t *testing.T) {
@@ -557,7 +561,7 @@ func TestBlockReader_ContentRangeValidationBounded200AndEOF(t *testing.T) {
 		}
 	})
 
-	t.Run("HTTP 200 full body bounded and sliced cleanly", func(t *testing.T) {
+	t.Run("HTTP 200 full body streams once and caches all blocks", func(t *testing.T) {
 		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			calls.Add(1)
@@ -566,22 +570,50 @@ func TestBlockReader_ContentRangeValidationBounded200AndEOF(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		store := newBlockStore(srv.Client(), filepath.Join(t.TempDir(), "blocks"), blockSize, 16)
-		r := store.newSegmentReader("value_vlog/seg.log", srv.URL+"/seg.log", int64(len(payload)), "abc")
+		blocksDir := filepath.Join(t.TempDir(), "blocks")
+		store := newBlockStore(srv.Client(), blocksDir, blockSize, 16)
+		r := store.newSegmentReader("value_vlog/seg.log", srv.URL+"/seg.log", int64(len(payload)), payloadSHA)
 		defer func() { _ = r.Close() }()
 
-		// Read spanning block 1 and block 2 (offsets 60..140).
-		got := make([]byte, 80)
-		n, err := r.ReadAt(got, 60)
-		if err != nil || n != 80 {
-			t.Fatalf("ReadAt(60, 80) = (%d, %v), want (80, nil)", n, err)
+		// Read distinct blocks (0, 1, 2, 3) sequentially: must issue ONLY 1 HTTP GET total.
+		for _, tc := range []struct {
+			off int64
+			n   int
+		}{
+			{off: 0, n: 16},   // block 0
+			{off: 64, n: 20},  // block 1
+			{off: 128, n: 32}, // block 2
+			{off: 192, n: 8},  // block 3 (tail)
+			{off: 60, n: 80},  // spans blocks 0..2
+		} {
+			got := make([]byte, tc.n)
+			n, err := r.ReadAt(got, tc.off)
+			if err != nil || n != tc.n {
+				t.Fatalf("ReadAt(%d, %d) = (%d, %v), want (%d, nil)", tc.off, tc.n, n, err, tc.n)
+			}
+			if !bytes.Equal(got, payload[tc.off:tc.off+int64(tc.n)]) {
+				t.Fatalf("ReadAt(%d, %d) data mismatch on 200 OK fallback", tc.off, tc.n)
+			}
 		}
-		if !bytes.Equal(got, payload[60:140]) {
-			t.Fatal("ReadAt data mismatch on 200 OK fallback")
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("expected 1 HTTP GET across all 4 blocks on 200 OK origin, got %d", got)
+		}
+
+		// Cold in-memory LRU with warm disk cache must serve all blocks with 0 additional HTTP GETs.
+		store2 := newBlockStore(srv.Client(), blocksDir, blockSize, 16)
+		r2 := store2.newSegmentReader("value_vlog/seg.log", srv.URL+"/seg.log", int64(len(payload)), payloadSHA)
+		defer func() { _ = r2.Close() }()
+		full := make([]byte, len(payload))
+		n, err := r2.ReadAt(full, 0)
+		if err != nil || n != len(payload) || !bytes.Equal(full, payload) {
+			t.Fatalf("cold-LRU ReadAt = (%d, %v), dataEqual=%v", n, err, bytes.Equal(full, payload))
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("expected 0 additional HTTP GETs from disk cache, total calls=%d", got)
 		}
 	})
 
-	t.Run("HTTP 200 oversized body rejected cleanly without OOM", func(t *testing.T) {
+	t.Run("HTTP 200 oversized body rejected cleanly without OOM or caching", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			// Return more bytes than seg.Size.
@@ -589,13 +621,64 @@ func TestBlockReader_ContentRangeValidationBounded200AndEOF(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		store := newBlockStore(srv.Client(), filepath.Join(t.TempDir(), "blocks"), blockSize, 16)
-		r := store.newSegmentReader("value_vlog/seg.log", srv.URL+"/seg.log", int64(len(payload)), "abc")
+		blocksDir := filepath.Join(t.TempDir(), "blocks")
+		store := newBlockStore(srv.Client(), blocksDir, blockSize, 16)
+		r := store.newSegmentReader("value_vlog/seg.log", srv.URL+"/seg.log", int64(len(payload)), payloadSHA)
 		defer func() { _ = r.Close() }()
 
 		buf := make([]byte, 16)
 		if _, err := r.ReadAt(buf, 0); err == nil || !strings.Contains(err.Error(), "HTTP 200 body size mismatch") {
 			t.Fatalf("expected HTTP 200 body size mismatch error, got %v", err)
+		}
+		if entries, _ := os.ReadDir(filepath.Join(blocksDir, r.segKey)); len(entries) != 0 {
+			t.Fatalf("expected 0 cached block files after oversized 200 OK, got %d", len(entries))
+		}
+		if rootEntries, _ := os.ReadDir(blocksDir); len(rootEntries) != 0 {
+			t.Fatalf("expected staging dir cleaned up after oversized 200 OK, found %d entries", len(rootEntries))
+		}
+	})
+
+	t.Run("HTTP 200 truncated body rejected cleanly without caching", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload[:len(payload)-10])
+		}))
+		defer srv.Close()
+
+		blocksDir := filepath.Join(t.TempDir(), "blocks")
+		store := newBlockStore(srv.Client(), blocksDir, blockSize, 16)
+		r := store.newSegmentReader("value_vlog/seg.log", srv.URL+"/seg.log", int64(len(payload)), payloadSHA)
+		defer func() { _ = r.Close() }()
+
+		buf := make([]byte, 16)
+		if _, err := r.ReadAt(buf, 0); err == nil || !strings.Contains(err.Error(), "HTTP 200 body size mismatch") {
+			t.Fatalf("expected HTTP 200 body size mismatch error, got %v", err)
+		}
+		if entries, _ := os.ReadDir(filepath.Join(blocksDir, r.segKey)); len(entries) != 0 {
+			t.Fatalf("expected 0 cached block files after truncated 200 OK, got %d", len(entries))
+		}
+	})
+
+	t.Run("HTTP 200 SHA-256 tamper rejected cleanly without caching", func(t *testing.T) {
+		tampered := append([]byte(nil), payload...)
+		tampered[len(tampered)-1] ^= 0xff
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(tampered)
+		}))
+		defer srv.Close()
+
+		blocksDir := filepath.Join(t.TempDir(), "blocks")
+		store := newBlockStore(srv.Client(), blocksDir, blockSize, 16)
+		r := store.newSegmentReader("value_vlog/seg.log", srv.URL+"/seg.log", int64(len(payload)), payloadSHA)
+		defer func() { _ = r.Close() }()
+
+		buf := make([]byte, 16)
+		if _, err := r.ReadAt(buf, 0); err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
+			t.Fatalf("expected HTTP 200 SHA-256 mismatch error, got %v", err)
+		}
+		if entries, _ := os.ReadDir(filepath.Join(blocksDir, r.segKey)); len(entries) != 0 {
+			t.Fatalf("expected 0 cached block files after tampered 200 OK, got %d", len(entries))
 		}
 	})
 

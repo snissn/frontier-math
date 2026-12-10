@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
@@ -512,11 +513,13 @@ func segmentCacheKey(segPath, segSHA string) string {
 
 func (s *blockStore) newSegmentReader(segPath, segURL string, size int64, segSHA string) *httpSegmentReader {
 	ctx, cancel := context.WithCancel(context.Background())
+	normSHA := strings.ToLower(strings.TrimSpace(segSHA))
 	return &httpSegmentReader{
 		store:   s,
 		segPath: segPath,
-		segKey:  segmentCacheKey(segPath, segSHA),
+		segKey:  segmentCacheKey(segPath, normSHA),
 		segURL:  segURL,
+		segSHA:  normSHA,
 		size:    size,
 		ctx:     ctx,
 		cancel:  cancel,
@@ -560,6 +563,17 @@ func (s *blockStore) getBlock(ctx context.Context, r *httpSegmentReader, blockId
 	return data, err
 }
 
+func readCachedBlock(diskPath string, expectedLen int64) ([]byte, error) {
+	cached, err := os.ReadFile(diskPath)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(cached)) != expectedLen {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return cached, nil
+}
+
 func (s *blockStore) loadOrFetchBlock(ctx context.Context, r *httpSegmentReader, blockIdx int64) ([]byte, error) {
 	start := blockIdx * s.blockSize
 	end := start + s.blockSize - 1
@@ -573,17 +587,32 @@ func (s *blockStore) loadOrFetchBlock(ctx context.Context, r *httpSegmentReader,
 
 	diskDir := filepath.Join(s.blocksRoot, r.segKey)
 	diskPath := filepath.Join(diskDir, strconv.FormatInt(blockIdx, 10)+".bin")
-	if cached, err := os.ReadFile(diskPath); err == nil && int64(len(cached)) == expectedLen {
+	if cached, err := readCachedBlock(diskPath, expectedLen); err == nil {
 		return cached, nil
 	}
 
-	data, err := s.fetchRangeBlock(ctx, r.segURL, r.size, start, end, expectedLen)
+	// If this origin was already observed returning HTTP 200 (ignoring Range),
+	// serialize via fullFetchMu and recheck disk before issuing another request
+	// so distinct-block reads never redownload the full segment.
+	holdingFullLock := false
+	if r.fullObserved.Load() {
+		r.fullFetchMu.Lock()
+		holdingFullLock = true
+		defer r.fullFetchMu.Unlock()
+		if cached, err := readCachedBlock(diskPath, expectedLen); err == nil {
+			return cached, nil
+		}
+	}
+
+	data, persisted, err := s.fetchRangeBlock(ctx, r, blockIdx, diskDir, diskPath, start, end, expectedLen, holdingFullLock)
 	if err != nil {
 		return nil, fmt.Errorf("fetch segment %s block %d (bytes %d-%d/%d): %w", r.segPath, blockIdx, start, end, r.size, err)
 	}
 
-	// Atomically persist validated block to disk cache.
-	_ = writeBlockFileAtomic(diskDir, diskPath, blockIdx, data)
+	if !persisted {
+		// Atomically persist validated 206 block to disk cache.
+		_ = writeBlockFileAtomic(diskDir, diskPath, blockIdx, data)
+	}
 	return data, nil
 }
 
@@ -617,17 +646,17 @@ func writeBlockFileAtomic(dir, dstPath string, blockIdx int64, data []byte) erro
 	return nil
 }
 
-func (s *blockStore) fetchRangeBlock(ctx context.Context, segURL string, totalSize, start, end, expectedLen int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, segURL, nil)
+func (s *blockStore) fetchRangeBlock(ctx context.Context, r *httpSegmentReader, blockIdx int64, diskDir, diskPath string, start, end, expectedLen int64, holdingFullLock bool) ([]byte, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.segURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end))
 	req.Header.Set("Accept-Encoding", "identity")
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 
@@ -635,39 +664,122 @@ func (s *blockStore) fetchRangeBlock(ctx context.Context, segURL string, totalSi
 	case http.StatusPartialContent:
 		crStart, crEnd, crTotal, err := parseContentRange(resp.Header.Get("Content-Range"))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if crTotal != totalSize {
-			return nil, fmt.Errorf("Content-Range total mismatch: got %d, want %d (index may have rotated)", crTotal, totalSize)
+		if crTotal != r.size {
+			return nil, false, fmt.Errorf("Content-Range total mismatch: got %d, want %d (index may have rotated)", crTotal, r.size)
 		}
 		if crStart != start || crEnd != end {
-			return nil, fmt.Errorf("Content-Range span mismatch: got %d-%d, want %d-%d", crStart, crEnd, start, end)
+			return nil, false, fmt.Errorf("Content-Range span mismatch: got %d-%d, want %d-%d", crStart, crEnd, start, end)
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, expectedLen+1))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if int64(len(body)) != expectedLen {
-			return nil, fmt.Errorf("HTTP 206 body length mismatch: got %d bytes, want %d", len(body), expectedLen)
+			return nil, false, fmt.Errorf("HTTP 206 body length mismatch: got %d bytes, want %d", len(body), expectedLen)
 		}
-		return body, nil
+		return body, false, nil
 
 	case http.StatusOK:
-		// Origin ignored Range; read bounded to totalSize+1 so it cannot OOM.
-		full, err := io.ReadAll(io.LimitReader(resp.Body, totalSize+1))
+		// Origin ignored Range. Stream the full segment once in blockSize chunks,
+		// verify exact byte count and optional SHA-256, and persist all blocks so
+		// subsequent reads of other blocks never redownload the segment.
+		r.fullObserved.Store(true)
+		if !holdingFullLock {
+			r.fullFetchMu.Lock()
+			defer r.fullFetchMu.Unlock()
+			if cached, err := readCachedBlock(diskPath, expectedLen); err == nil {
+				return cached, true, nil
+			}
+		}
+		data, err := s.streamAndCacheFullSegment(resp.Body, r, blockIdx, diskDir)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if int64(len(full)) != totalSize {
-			return nil, fmt.Errorf("HTTP 200 body size mismatch: got %d bytes, want %d", len(full), totalSize)
-		}
-		out := make([]byte, expectedLen)
-		copy(out, full[start:end+1])
-		return out, nil
+		return data, true, nil
 
 	default:
-		return nil, fmt.Errorf("unexpected HTTP %d %s", resp.StatusCode, resp.Status)
+		return nil, false, fmt.Errorf("unexpected HTTP %d %s", resp.StatusCode, resp.Status)
 	}
+}
+
+func (s *blockStore) streamAndCacheFullSegment(body io.Reader, r *httpSegmentReader, targetBlockIdx int64, diskDir string) ([]byte, error) {
+	if err := os.MkdirAll(s.blocksRoot, 0o755); err != nil {
+		return nil, fmt.Errorf("create blocks cache root: %w", err)
+	}
+	stageDir, err := os.MkdirTemp(s.blocksRoot, r.segKey+".full-*")
+	if err != nil {
+		return nil, fmt.Errorf("create staging dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stageDir) }()
+
+	limited := io.LimitReader(body, r.size+1)
+	var src io.Reader = limited
+	var hasher io.Writer
+	h := sha256.New()
+	if r.segSHA != "" {
+		hasher = h
+		src = io.TeeReader(limited, hasher)
+	}
+
+	numBlocks := (r.size + s.blockSize - 1) / s.blockSize
+	buf := make([]byte, s.blockSize)
+	var totalRead int64
+	var targetData []byte
+
+	for idx := int64(0); idx < numBlocks; idx++ {
+		wantLen := s.blockSize
+		if rem := r.size - totalRead; rem < wantLen {
+			wantLen = rem
+		}
+		n, err := io.ReadFull(src, buf[:wantLen])
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil, fmt.Errorf("HTTP 200 body size mismatch: got %d bytes, want %d", totalRead+int64(n), r.size)
+			}
+			return nil, err
+		}
+		totalRead += int64(n)
+
+		stagePath := filepath.Join(stageDir, strconv.FormatInt(idx, 10)+".bin")
+		if err := os.WriteFile(stagePath, buf[:wantLen], 0o644); err != nil {
+			return nil, fmt.Errorf("stage block %d: %w", idx, err)
+		}
+		if idx == targetBlockIdx {
+			targetData = make([]byte, wantLen)
+			copy(targetData, buf[:wantLen])
+		}
+	}
+
+	// Ensure origin did not send more than r.size bytes.
+	var extra [1]byte
+	if extraN, extraErr := io.ReadFull(limited, extra[:]); extraN > 0 {
+		return nil, fmt.Errorf("HTTP 200 body size mismatch: response exceeds %d bytes", r.size)
+	} else if extraErr != nil && !errors.Is(extraErr, io.EOF) {
+		return nil, extraErr
+	}
+
+	if r.segSHA != "" {
+		actualSHA := hex.EncodeToString(h.Sum(nil))
+		if actualSHA != r.segSHA {
+			return nil, fmt.Errorf("HTTP 200 segment SHA-256 mismatch: got %s, want %s", actualSHA, r.segSHA)
+		}
+	}
+
+	if err := os.MkdirAll(diskDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create segment block dir: %w", err)
+	}
+	for idx := int64(0); idx < numBlocks; idx++ {
+		name := strconv.FormatInt(idx, 10) + ".bin"
+		if err := os.Rename(filepath.Join(stageDir, name), filepath.Join(diskDir, name)); err != nil {
+			return nil, fmt.Errorf("commit cached block %d: %w", idx, err)
+		}
+	}
+	if targetData == nil {
+		return nil, io.EOF
+	}
+	return targetData, nil
 }
 
 func parseContentRange(hdr string) (start, end, total int64, err error) {
@@ -709,13 +821,16 @@ func parseContentRange(hdr string) (start, end, total int64, err error) {
 }
 
 type httpSegmentReader struct {
-	store   *blockStore
-	segPath string
-	segKey  string
-	segURL  string
-	size    int64
-	ctx     context.Context
-	cancel  context.CancelFunc
+	store        *blockStore
+	segPath      string
+	segKey       string
+	segURL       string
+	segSHA       string
+	size         int64
+	ctx          context.Context
+	cancel       context.CancelFunc
+	fullFetchMu  sync.Mutex
+	fullObserved atomic.Bool
 }
 
 func (r *httpSegmentReader) ReadAt(p []byte, off int64) (int, error) {
