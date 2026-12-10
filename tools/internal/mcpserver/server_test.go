@@ -3,15 +3,19 @@
 package mcpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/snissn/frontier-math/tools/internal/remotestore"
 	"github.com/snissn/frontier-math/tools/internal/searchdb"
@@ -574,5 +578,49 @@ func TestServer_RemoteBackedEndToEndSearch(t *testing.T) {
 	}
 	if authorRes.Author.Norm != "ikuya kaneko" {
 		t.Fatalf("unexpected remote author result: %+v", authorRes)
+	}
+}
+
+func TestServer_CancelUnblocksIdleStdin(t *testing.T) {
+	srv := New(nil)
+
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	defer func() { _ = pr.Close() }()
+
+	outR, outW := io.Pipe()
+	defer func() { _ = outW.Close() }()
+	defer func() { _ = outR.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(ctx, pr, outW)
+	}()
+
+	// Round-trip one ping so we know Serve has started and is now idle on open stdin.
+	if _, err := io.WriteString(pw, `{"jsonrpc":"2.0","id":1,"method":"ping"}`+"\n"); err != nil {
+		t.Fatalf("write ping: %v", err)
+	}
+	line, err := bufio.NewReader(outR).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read ping response: %v", err)
+	}
+	if !strings.Contains(line, `"id":1`) {
+		t.Fatalf("unexpected ping response: %q", line)
+	}
+
+	// Keep pw OPEN (idle stdin) and cancel ctx; Serve must return promptly.
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Serve, got %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Serve blocked on idle stdin after context cancellation")
 	}
 }

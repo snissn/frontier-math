@@ -88,24 +88,65 @@ type callToolResult struct {
 
 var errLineTooLong = errors.New("JSON-RPC line exceeds maximum length")
 
+type lineReadResult struct {
+	line []byte
+	eof  bool
+	err  error
+}
+
 // Serve reads newline-delimited JSON-RPC 2.0 messages from r and writes
 // single-line JSON-RPC responses to w until EOF or ctx cancellation.
+// Blocking reads on r run in a dedicated goroutine so ctx cancellation
+// unblocks Serve immediately even if r (e.g. stdin) remains open.
 // It never writes diagnostic logs to w.
 func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	br := bufio.NewReaderSize(r, 64*1024)
 	bw := bufio.NewWriter(w)
+
+	lines := make(chan lineReadResult)
+	done := make(chan struct{})
+	defer close(done)
+
+	go func() {
+		defer close(lines)
+		for {
+			line, eof, err := readLineLimited(br, MaxLineBytes)
+			select {
+			case lines <- lineReadResult{line: line, eof: eof, err: err}:
+			case <-done:
+				return
+			}
+			if eof || (err != nil && !errors.Is(err, errLineTooLong)) {
+				return
+			}
+		}
+	}()
 
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
-		line, eof, err := readLineLimited(br, MaxLineBytes)
-		if err != nil {
-			if errors.Is(err, errLineTooLong) {
+		var res lineReadResult
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case got, ok := <-lines:
+			if !ok {
+				return nil
+			}
+			res = got
+		}
+
+		if res.err != nil {
+			if errors.Is(res.err, errLineTooLong) {
 				resp := rpcResponse{
 					JSONRPC: "2.0",
 					ID:      json.RawMessage("null"),
@@ -114,15 +155,15 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 				if wErr := writeResponse(bw, resp); wErr != nil {
 					return wErr
 				}
-				if eof {
+				if res.eof {
 					return nil
 				}
 				continue
 			}
-			return err
+			return res.err
 		}
 
-		trimmed := bytes.TrimSpace(line)
+		trimmed := bytes.TrimSpace(res.line)
 		if len(trimmed) > 0 {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -134,7 +175,7 @@ func (s *Server) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			}
 		}
 
-		if eof {
+		if res.eof {
 			return nil
 		}
 	}
